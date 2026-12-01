@@ -23569,13 +23569,28 @@ def profile_page(request: Request, db: Session = Depends(get_db)):
         else {"avatar_path": "", "text": "", "url": ""}
     )
     cosplay2_status_mode = get_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP)
-    if cosplay2_status_mode not in COSPLAY2_STATUS_MODES:
-        cosplay2_status_mode = "off"
     cosplay2_public_profile = get_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP)
-    cosplay2_has_private_credentials = bool(
-        get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
-        and get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
+    cosplay2_private_username_stored = bool(
+        get_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
     )
+    cosplay2_private_password_stored = bool(
+        get_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
+    )
+    cosplay2_has_private_credentials = cosplay2_private_username_stored and cosplay2_private_password_stored
+    # Older/partially completed saves may contain credentials but no mode row.
+    # Recover the visible mode from the stored configuration instead of showing
+    # a misleading empty/off state. Secret values themselves are never exposed.
+    if cosplay2_status_mode not in COSPLAY2_STATUS_MODES or cosplay2_status_mode == "off":
+        if cosplay2_has_private_credentials:
+            cosplay2_status_mode = "private"
+            set_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP, "private")
+            db.commit()
+        elif cosplay2_public_profile:
+            cosplay2_status_mode = "public"
+            set_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP, "public")
+            db.commit()
+        else:
+            cosplay2_status_mode = "off"
 
     return template_response(
         request,

@@ -271,6 +271,9 @@
     </div>
 
     <div id="cosplay2-private-settings" class="grid two-col">
+      {% if cosplay2_has_private_credentials %}
+        <p class="meta">✓ Логин и пароль сохранены в зашифрованном виде.</p>
+      {% endif %}
       <label>
         Логин Cosplay2
         <input
