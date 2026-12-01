@@ -64,6 +64,7 @@ from .cosplay2_parser import (
     parse_nominations_payload,
     parse_submission_deadline_payload,
 )
+from .cosplay2_status import Cosplay2Client, parse_public_profile_reference, status_label
 from .database import Base, SessionLocal, engine, get_db
 from .models import (
     BotTeamSearchPost,
@@ -90,6 +91,7 @@ from .models import (
     CommunityStudioComment,
     ContentPlanPost,
     ContentChannelPost,
+    Cosplay2ApplicationState,
     CosplanCard,
     EventManagementEvent,
     Festival,
@@ -646,6 +648,12 @@ PROFILE_TELEGRAM_SECRET_CODE_GROUP = "profile_telegram_secret_code"
 PROFILE_ABOUT_MARKDOWN_GROUP = "profile_about_markdown"
 PROFILE_PHOTO_URL_GROUP = "profile_photo_url"
 PROFILE_BIRTHDAY_VISIBILITY_GROUP = "profile_birthday_visibility"
+COSPLAY2_STATUS_MODE_GROUP = "cosplay2_status_mode"
+COSPLAY2_PUBLIC_PROFILE_GROUP = "cosplay2_public_profile"
+COSPLAY2_PRIVATE_USERNAME_GROUP = "cosplay2_private_username"
+COSPLAY2_PRIVATE_PASSWORD_GROUP = "cosplay2_private_password"
+COSPLAY2_STATUS_INITIALIZED_GROUP = "cosplay2_status_initialized"
+COSPLAY2_STATUS_MODES = {"off", "public", "private"}
 HOME_FAVORITE_GROUP_PREFIX = "home_favorite_"
 PROFILE_BIRTHDAY_VISIBILITY_DAY_MONTH = "day_month"
 PROFILE_BIRTHDAY_VISIBILITY_HIDDEN = "hidden"
@@ -926,6 +934,10 @@ VK_IMPORT_WALL_DOMAIN = (os.getenv("VK_IMPORT_WALL_DOMAIN", "cosplay_teamm") or 
 VK_IMPORT_WALL_COUNT = max(10, min(100, int(os.getenv("VK_IMPORT_WALL_COUNT", "50") or "50")))
 VK_STUDIO_IMPORT_WALL_DOMAIN = (os.getenv("VK_STUDIO_IMPORT_WALL_DOMAIN", "cosplays_studio") or "cosplays_studio").strip()
 VK_STUDIO_IMPORT_WALL_COUNT = max(10, min(100, int(os.getenv("VK_STUDIO_IMPORT_WALL_COUNT", "80") or "80")))
+COSPLAY2_STATUS_POLL_SECONDS = max(
+    60,
+    min(3600, int(os.getenv("COSPLAY2_STATUS_POLL_SECONDS", "300") or "300")),
+)
 EXTERNAL_IMPORT_LOOP_SLEEP_SECONDS = max(
     300,
     min(3600, int(os.getenv("EXTERNAL_IMPORT_LOOP_SLEEP", "900") or "900")),
@@ -1020,6 +1032,8 @@ vk_bot_worker_lock = threading.Lock()
 vk_bot_worker_thread: threading.Thread | None = None
 external_import_worker_lock = threading.Lock()
 external_import_worker_thread: threading.Thread | None = None
+cosplay2_status_worker_lock = threading.Lock()
+cosplay2_status_worker_thread: threading.Thread | None = None
 photo_contest_preview_worker_lock = threading.Lock()
 photo_contest_preview_worker_thread: threading.Thread | None = None
 photo_contest_award_worker_lock = threading.Lock()
@@ -2125,6 +2139,7 @@ def startup() -> None:
     start_content_telegram_worker()
     start_vk_bot_worker()
     start_external_import_worker()
+    start_cosplay2_status_worker()
     start_photo_contest_preview_worker()
     start_photo_contest_award_worker()
     schedule_auto_backup_if_needed()
@@ -12452,6 +12467,117 @@ def start_external_import_worker() -> None:
             daemon=True,
         )
         external_import_worker_thread.start()
+
+
+def sync_cosplay2_application_statuses() -> int:
+    """Poll every opted-in profile and enqueue notifications for that same user."""
+    changed_count = 0
+    with SessionLocal() as db:
+        configured_users = db.execute(
+            select(User)
+            .join(UserOption, UserOption.user_id == User.id)
+            .where(
+                UserOption.group == COSPLAY2_STATUS_MODE_GROUP,
+                UserOption.value.in_(("public", "private")),
+            )
+            .distinct()
+        ).scalars().all()
+        for planner_user in configured_users:
+            mode = get_user_option_value(db, planner_user.id, COSPLAY2_STATUS_MODE_GROUP)
+            initialized = to_bool(get_user_option_value(db, planner_user.id, COSPLAY2_STATUS_INITIALIZED_GROUP))
+            try:
+                client = Cosplay2Client()
+                if mode == "public":
+                    reference = get_user_option_value(db, planner_user.id, COSPLAY2_PUBLIC_PROFILE_GROUP)
+                    applications = client.get_public_applications(reference)
+                else:
+                    username = get_secret_user_option_value(db, planner_user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
+                    password = get_secret_user_option_value(db, planner_user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
+                    external_user_id = client.authenticate(username, password)
+                    applications = client.get_applications(external_user_id)
+            except (requests.RequestException, RuntimeError, ValueError):
+                continue
+
+            now_utc = datetime.utcnow()
+            known = {
+                row.external_request_id: row
+                for row in db.execute(
+                    select(Cosplay2ApplicationState).where(Cosplay2ApplicationState.user_id == planner_user.id)
+                ).scalars()
+            }
+            for application in applications:
+                row = known.get(application.request_id)
+                if not row:
+                    db.add(
+                        Cosplay2ApplicationState(
+                            user_id=planner_user.id,
+                            external_request_id=application.request_id,
+                            request_number=application.number or None,
+                            title=application.title or None,
+                            event_title=application.event_title or None,
+                            event_url=application.event_url or None,
+                            status=application.status,
+                            first_seen_at=now_utc,
+                            last_seen_at=now_utc,
+                            status_changed_at=now_utc,
+                        )
+                    )
+                    if initialized:
+                        request_label = f"№{application.number}" if application.number else f"ID {application.request_id}"
+                        details = application.title or application.event_title or "заявка"
+                        message = f"🎭 Cosplay2: заявка {request_label} «{details}» — {status_label(application.status)}."
+                        if application.event_url:
+                            message += f"\n{application.event_url}"
+                        db.add(FestivalNotification(user_id=planner_user.id, message=message))
+                        changed_count += 1
+                    continue
+
+                previous_status = row.status
+                row.request_number = application.number or row.request_number
+                row.title = application.title or row.title
+                row.event_title = application.event_title or row.event_title
+                row.event_url = application.event_url or row.event_url
+                row.last_seen_at = now_utc
+                if previous_status == application.status:
+                    continue
+                row.status = application.status
+                row.status_changed_at = now_utc
+                request_label = f"№{application.number}" if application.number else f"ID {application.request_id}"
+                details = application.title or application.event_title or "заявка"
+                message = (
+                    f"🎭 Cosplay2: статус заявки {request_label} «{details}» изменился: "
+                    f"{status_label(previous_status)} → {status_label(application.status)}."
+                )
+                if application.event_url:
+                    message += f"\n{application.event_url}"
+                db.add(FestivalNotification(user_id=planner_user.id, message=message))
+                changed_count += 1
+            set_user_option_value(db, planner_user.id, COSPLAY2_STATUS_INITIALIZED_GROUP, "1")
+        db.commit()
+    return changed_count
+
+
+def cosplay2_status_loop() -> None:
+    while True:
+        try:
+            sync_cosplay2_application_statuses()
+        except Exception:
+            # A temporary remote/auth failure must not stop the application.
+            pass
+        time.sleep(COSPLAY2_STATUS_POLL_SECONDS)
+
+
+def start_cosplay2_status_worker() -> None:
+    global cosplay2_status_worker_thread
+    with cosplay2_status_worker_lock:
+        if cosplay2_status_worker_thread and cosplay2_status_worker_thread.is_alive():
+            return
+        cosplay2_status_worker_thread = threading.Thread(
+            target=cosplay2_status_loop,
+            name="cosplay2-status-worker",
+            daemon=True,
+        )
+        cosplay2_status_worker_thread.start()
 
 
 def photoset_calendar_date(item: Photoset) -> date | None:
@@ -23442,6 +23568,14 @@ def profile_page(request: Request, db: Session = Depends(get_db)):
         if can_customize_premium_nick_color
         else {"avatar_path": "", "text": "", "url": ""}
     )
+    cosplay2_status_mode = get_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP)
+    if cosplay2_status_mode not in COSPLAY2_STATUS_MODES:
+        cosplay2_status_mode = "off"
+    cosplay2_public_profile = get_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP)
+    cosplay2_has_private_credentials = bool(
+        get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
+        and get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
+    )
 
     return template_response(
         request,
@@ -23467,6 +23601,9 @@ def profile_page(request: Request, db: Session = Depends(get_db)):
         premium_channel_ad_url=str(premium_channel_ad_settings.get("url") or ""),
         is_event_organizer=to_bool(get_user_option_value(db, user.id, EVENT_ORGANIZER_ROLE_GROUP)),
         photo_contest_achievements=photo_contest_winner_achievements_for_user(db, user),
+        cosplay2_status_mode=cosplay2_status_mode,
+        cosplay2_public_profile=cosplay2_public_profile,
+        cosplay2_has_private_credentials=cosplay2_has_private_credentials,
     )
 
 
@@ -23613,6 +23750,71 @@ async def profile_update(request: Request, db: Session = Depends(get_db)):
 
     db.commit()
     add_flash(request, "Профиль обновлён.", "success")
+    return redirect("/profile")
+
+
+@app.post("/profile/cosplay2")
+async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+
+    form = await request.form()
+    mode = str(form.get("cosplay2_status_mode") or "off").strip().lower()
+    if mode not in COSPLAY2_STATUS_MODES:
+        mode = "off"
+
+    old_mode = get_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP) or "off"
+    old_public = get_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP)
+    old_username = get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
+    old_password = get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
+    public_profile = ""
+    username = ""
+    password = ""
+
+    try:
+        if mode == "public":
+            raw_reference = str(form.get("cosplay2_public_profile") or "").strip()
+            _external_user_id, public_profile = parse_public_profile_reference(raw_reference)
+            Cosplay2Client().get_public_applications(public_profile)
+        elif mode == "private":
+            username = str(form.get("cosplay2_username") or "").strip() or old_username
+            password = str(form.get("cosplay2_password") or "").strip() or old_password
+            if not username or not password:
+                raise ValueError("Укажите логин и пароль Cosplay2.")
+            Cosplay2Client().authenticate(username, password)
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        error_text = str(exc).strip()
+        if mode == "public":
+            message = "Не удалось проверить публичный профиль Cosplay2. Проверьте код или ссылку."
+        else:
+            message = "Не удалось войти в Cosplay2. Проверьте логин и пароль."
+        if error_text.startswith("Укажите "):
+            message = error_text
+        add_flash(request, message, "error")
+        return redirect("/profile")
+
+    configuration_changed = (
+        old_mode != mode
+        or old_public != public_profile
+        or old_username != username
+        or old_password != password
+    )
+    set_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP, mode if mode != "off" else "")
+    set_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP, public_profile if mode == "public" else "")
+    set_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP, username if mode == "private" else "")
+    set_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP, password if mode == "private" else "")
+    if configuration_changed:
+        db.execute(delete(Cosplay2ApplicationState).where(Cosplay2ApplicationState.user_id == user.id))
+        set_user_option_value(db, user.id, COSPLAY2_STATUS_INITIALIZED_GROUP, "")
+    db.commit()
+
+    if mode == "public":
+        add_flash(request, "Уведомления Cosplay2 о принятии заявок включены.", "success")
+    elif mode == "private":
+        add_flash(request, "Полный мониторинг статусов Cosplay2 включён. Учётные данные сохранены зашифрованно.", "success")
+    else:
+        add_flash(request, "Уведомления Cosplay2 выключены, сохранённые учётные данные удалены.", "success")
     return redirect("/profile")
 
 

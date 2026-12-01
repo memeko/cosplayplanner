@@ -238,6 +238,85 @@
   </form>
 </section>
 
+<section class="box" id="cosplay2-notifications">
+  <h2>Уведомления Cosplay2</h2>
+  <p class="muted top-offset">
+    Выберите, какие изменения заявок Cosplay2 должен присылать в привязанные Telegram и VK.
+    Первый запуск только запоминает уже существующие заявки.
+  </p>
+  <form method="post" action="/profile/cosplay2" class="grid one-col top-offset" autocomplete="off">
+    <label>
+      Режим уведомлений
+      <select name="cosplay2_status_mode" id="cosplay2-status-mode">
+        <option value="off" {% if cosplay2_status_mode == 'off' %}selected{% endif %}>Выключены</option>
+        <option value="public" {% if cosplay2_status_mode == 'public' %}selected{% endif %}>Только принятие — без авторизации</option>
+        <option value="private" {% if cosplay2_status_mode == 'private' %}selected{% endif %}>Все статусы — с авторизацией</option>
+      </select>
+    </label>
+
+    <div id="cosplay2-public-settings" class="grid one-col">
+      <label>
+        Код или ссылка на профиль Cosplay2
+        <input
+          type="text"
+          name="cosplay2_public_profile"
+          value="{{ cosplay2_public_profile or '' }}"
+          placeholder="33788 или https://td12.cosplay2.ru/users/33788"
+          maxlength="500"
+        />
+      </label>
+      <p class="muted small-note">
+        Авторизация не нужна. Planner увидит только появление принятой заявки — остальные статусы публичный профиль не раскрывает.
+      </p>
+    </div>
+
+    <div id="cosplay2-private-settings" class="grid two-col">
+      <label>
+        Логин Cosplay2
+        <input
+          type="text"
+          name="cosplay2_username"
+          value=""
+          placeholder="{{ 'Сохранён — оставьте пустым без изменений' if cosplay2_has_private_credentials else 'Email или мобильный' }}"
+          autocomplete="off"
+        />
+      </label>
+      <label>
+        Пароль Cosplay2
+        <input
+          type="password"
+          name="cosplay2_password"
+          value=""
+          placeholder="{{ 'Сохранён — оставьте пустым без изменений' if cosplay2_has_private_credentials else 'Пароль' }}"
+          autocomplete="new-password"
+        />
+      </label>
+      <p class="muted small-note">
+        Логин и пароль сохраняются зашифрованно и никогда не показываются обратно в профиле. Этот режим отслеживает проверку, запрос материалов, рассмотрение, принятие и отклонение.
+      </p>
+    </div>
+
+    <div class="actions-inline">
+      <button type="submit" class="btn btn-accent">Сохранить уведомления Cosplay2</button>
+    </div>
+  </form>
+</section>
+
+<script>
+  (() => {
+    const mode = document.getElementById("cosplay2-status-mode");
+    const publicSettings = document.getElementById("cosplay2-public-settings");
+    const privateSettings = document.getElementById("cosplay2-private-settings");
+    if (!mode || !publicSettings || !privateSettings) return;
+    const updateVisibility = () => {
+      publicSettings.hidden = mode.value !== "public";
+      privateSettings.hidden = mode.value !== "private";
+    };
+    mode.addEventListener("change", updateVisibility);
+    updateVisibility();
+  })();
+</script>
+
 <section class="box">
   <h2>Чат-бот Cosplay Planner</h2>
   <div class="profile-chatbot-banner top-offset">

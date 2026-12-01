@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
+import re
+import secrets
+
+import requests
+
+
+STATUS_LABELS = {
+    "pending": "Проверка",
+    "waiting": "Нужен отклик",
+    "materials": "Ждём материалы",
+    "review": "Рассмотрено",
+    "approved": "Принята",
+    "disapproved": "Отклонена",
+}
+
+
+@dataclass(frozen=True)
+class Cosplay2Application:
+    request_id: str
+    status: str
+    number: str = ""
+    title: str = ""
+    event_title: str = ""
+    event_url: str = ""
+
+
+def status_label(value: str | None) -> str:
+    normalized = str(value or "").strip().lower()
+    return STATUS_LABELS.get(normalized, normalized or "Неизвестен")
+
+
+def _event_url(event: dict[str, Any]) -> str:
+    for key in ("hostname", "host", "url"):
+        value = str(event.get(key) or "").strip()
+        if not value:
+            continue
+        if value.startswith("//"):
+            return f"https:{value}".rstrip("/")
+        if value.startswith(("http://", "https://")):
+            return value.rstrip("/")
+    return ""
+
+
+def parse_applications_payload(payload: Any) -> list[Cosplay2Application]:
+    if not isinstance(payload, dict):
+        return []
+    raw_events = payload.get("events")
+    raw_data = payload.get("data")
+    events = raw_events if isinstance(raw_events, list) else []
+    data = raw_data if isinstance(raw_data, (list, dict)) else []
+    event_by_id: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        for key in ("id", "event_id", "e_id"):
+            value = str(event.get(key) or "").strip()
+            if value:
+                event_by_id[value] = event
+
+    rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                rows.append((item, {}))
+    else:
+        for event_key, items in data.items():
+            event = event_by_id.get(str(event_key), {})
+            if isinstance(items, list):
+                rows.extend((item, event) for item in items if isinstance(item, dict))
+            elif isinstance(items, dict):
+                rows.append((items, event))
+
+    result: list[Cosplay2Application] = []
+    seen: set[str] = set()
+    for row, parent_event in rows:
+        request_id = str(row.get("r_id") or row.get("request_id") or "").strip()
+        status = str(row.get("status") or "").strip().lower()
+        if not request_id or not status or request_id in seen:
+            continue
+        seen.add(request_id)
+        # In the current Cosplay2 payload, `id` on a data row is the event id;
+        # the application itself is identified by `r_id`.
+        event_id = str(row.get("event_id") or row.get("e_id") or row.get("id") or "").strip()
+        event = event_by_id.get(event_id) or parent_event
+        base_url = _event_url(event)
+        result.append(
+            Cosplay2Application(
+                request_id=request_id,
+                status=status,
+                number=str(row.get("number") or row.get("request_number") or "").strip(),
+                title=str(row.get("t_title") or row.get("title") or row.get("nomination") or "").strip(),
+                event_title=str(event.get("title") or row.get("event_title") or "").strip(),
+                event_url=f"{base_url}/requests/{request_id}" if base_url else "",
+            )
+        )
+    return result
+
+
+class Cosplay2Client:
+    def __init__(self, base_url: str = "https://cosplay2.ru", timeout: int = 20) -> None:
+        parsed = urlparse(base_url)
+        if parsed.scheme != "https" or parsed.hostname not in {"cosplay2.ru", "www.cosplay2.ru"}:
+            raise ValueError("Cosplay2 base URL must use https://cosplay2.ru")
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": "CosplayPlanner status monitor/1.0"})
+
+    def authenticate(self, username: str, password: str) -> int:
+        check = self.session.post(
+            f"{self.base_url}/api/users/logincheck",
+            json={"name": username, "password": password},
+            timeout=self.timeout,
+        )
+        check.raise_for_status()
+        payload = check.json()
+        user = payload.get("user") if isinstance(payload, dict) else None
+        user_id = int(user.get("id") or 0) if isinstance(user, dict) else 0
+        if not user_id or (isinstance(payload, dict) and payload.get("message") not in (None, "", "ok")):
+            raise RuntimeError("Cosplay2 rejected credentials")
+        login = self.session.post(
+            f"{self.base_url}/api/users/login",
+            data={"name": username, "password": password, "rememberme": "1", "returnto": self.base_url},
+            timeout=self.timeout,
+        )
+        login.raise_for_status()
+        return user_id
+
+    def get_applications(self, user_id: int) -> list[Cosplay2Application]:
+        response = self.session.post(
+            f"{self.base_url}/api/users/get_events",
+            # Do not use the `actual` filter: rejected and past applications
+            # can disappear from that subset before their final status is seen.
+            json={"userId": user_id, "wid": secrets.token_hex(8)},
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        return parse_applications_payload(response.json())
+
+    def get_public_applications(self, profile_reference: str) -> list[Cosplay2Application]:
+        user_id, profile_url = parse_public_profile_reference(profile_reference)
+        # Cosplay2 creates an anonymous auth_ssid during the first page visit.
+        seed = self.session.get(profile_url, timeout=self.timeout)
+        seed.raise_for_status()
+        response = self.session.post(
+            f"{self.base_url}/api/users/get_events",
+            json={"userId": user_id, "wid": secrets.token_hex(8)},
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        return [item for item in parse_applications_payload(response.json()) if item.status == "approved"]
+
+
+def parse_public_profile_reference(value: str | None) -> tuple[int, str]:
+    raw = str(value or "").strip()
+    if re.fullmatch(r"\d{1,12}", raw):
+        user_id = int(raw)
+        if user_id <= 0:
+            raise ValueError("Invalid Cosplay2 profile code")
+        return user_id, f"https://cosplay2.ru/users/{user_id}"
+
+    parsed = urlparse(raw)
+    hostname = (parsed.hostname or "").lower()
+    match = re.fullmatch(r"/users/(\d{1,12})/?", parsed.path or "")
+    if parsed.scheme != "https" or not match or not (
+        hostname == "cosplay2.ru" or hostname.endswith(".cosplay2.ru")
+    ):
+        raise ValueError("Use a Cosplay2 user code or an https://*.cosplay2.ru/users/… link")
+    user_id = int(match.group(1))
+    return user_id, f"https://{hostname}/users/{user_id}"

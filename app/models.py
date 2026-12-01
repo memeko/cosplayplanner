@@ -1037,6 +1037,27 @@ class FestivalApplication(Base):
     applicant = relationship("User", foreign_keys=[applicant_user_id])
 
 
+class Cosplay2ApplicationState(Base):
+    __tablename__ = "cosplay2_application_states"
+    __table_args__ = (
+        UniqueConstraint("user_id", "external_request_id", name="uq_cosplay2_application_state_user_request"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    external_request_id = Column(String(128), nullable=False, index=True)
+    request_number = Column(String(64), nullable=True)
+    title = Column(String(255), nullable=True)
+    event_title = Column(String(255), nullable=True)
+    event_url = Column(Text, nullable=True)
+    status = Column(String(64), nullable=False, index=True)
+    first_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    status_changed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user = relationship("User")
+
+
 class FestivalReview(Base):
     __tablename__ = "festival_reviews"
 
