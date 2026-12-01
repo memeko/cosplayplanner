@@ -143,9 +143,11 @@ class Cosplay2Client:
         return parse_applications_payload(response.json())
 
     def get_public_applications(self, profile_reference: str) -> list[Cosplay2Application]:
-        user_id, profile_url = parse_public_profile_reference(profile_reference)
-        # Cosplay2 creates an anonymous auth_ssid during the first page visit.
-        seed = self.session.get(profile_url, timeout=self.timeout)
+        user_id, _profile_url = parse_public_profile_reference(profile_reference)
+        # Seed the anonymous cookie on the main host. Opening /users/{id}
+        # triggers Cosplay2's cross-subdomain autologin redirect chain, which
+        # can loop for server-side clients even though the profile is valid.
+        seed = self.session.get(f"{self.base_url}/", timeout=self.timeout)
         seed.raise_for_status()
         response = self.session.post(
             f"{self.base_url}/api/users/get_events",
