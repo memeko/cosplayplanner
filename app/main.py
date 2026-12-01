@@ -12558,6 +12558,12 @@ def sync_cosplay2_application_statuses() -> int:
             set_user_option_value(db, planner_user.id, COSPLAY2_STATUS_INITIALIZED_GROUP, "1")
             if profile_name:
                 set_user_option_value(db, planner_user.id, COSPLAY2_PROFILE_NAME_GROUP, profile_name[:255])
+            set_user_option_value(
+                db,
+                planner_user.id,
+                COSPLAY2_PUBLIC_PROFILE_GROUP,
+                f"https://cosplay2.ru/users/{external_user_id}",
+            )
         db.commit()
     return changed_count
 
@@ -23800,8 +23806,9 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
             raw_reference = str(form.get("cosplay2_public_profile") or "").strip()
             external_user_id, public_profile = parse_public_profile_reference(raw_reference)
             client = Cosplay2Client()
-            client.get_public_applications(public_profile)
             profile_name = client.get_user_profile_name(external_user_id)
+            if not profile_name:
+                raise ValueError("Профиль Cosplay2 с таким кодом не найден.")
         elif mode == "private":
             username = str(form.get("cosplay2_username") or "").strip() or old_username
             password = str(form.get("cosplay2_password") or "").strip() or old_password
@@ -23810,13 +23817,14 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
             client = Cosplay2Client()
             external_user_id = client.authenticate(username, password)
             profile_name = client.get_user_profile_name(external_user_id)
+            public_profile = f"https://cosplay2.ru/users/{external_user_id}"
     except (requests.RequestException, RuntimeError, ValueError) as exc:
         error_text = str(exc).strip()
         if mode == "public":
             message = "Не удалось проверить публичный профиль Cosplay2. Проверьте код или ссылку."
         else:
             message = "Не удалось войти в Cosplay2. Проверьте логин и пароль."
-        if error_text.startswith("Укажите "):
+        if error_text.startswith(("Укажите ", "Профиль Cosplay2 ")):
             message = error_text
         add_flash(request, message, "error")
         return redirect("/profile")
@@ -23828,7 +23836,7 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
         or old_password != password
     )
     set_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP, mode if mode != "off" else "")
-    set_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP, public_profile if mode == "public" else "")
+    set_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP, public_profile if mode != "off" else "")
     set_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP, username if mode == "private" else "")
     set_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP, password if mode == "private" else "")
     set_user_option_value(db, user.id, COSPLAY2_PROFILE_NAME_GROUP, profile_name[:255] if mode != "off" else "")

@@ -244,9 +244,23 @@
     Выберите, какие изменения заявок Cosplay2 должен присылать в привязанные Telegram и VK.
     Первый запуск только запоминает уже существующие заявки.
   </p>
-  {% if cosplay2_profile_name %}
-    <p class="meta top-offset">Привязан профиль: <strong>{{ cosplay2_profile_name }}</strong></p>
-  {% endif %}
+  <div class="profile-chatbot-banner top-offset">
+    {% if cosplay2_status_mode != 'off' and cosplay2_profile_name %}
+      <p class="meta"><strong>✓ Профиль Cosplay2 подключён</strong></p>
+      <p class="top-offset">
+        <strong>{{ cosplay2_profile_name }}</strong>
+        {% if cosplay2_public_profile %}
+          · <a href="{{ cosplay2_public_profile }}" target="_blank" rel="noreferrer">Открыть профиль</a>
+        {% endif %}
+      </p>
+      <p class="muted small-note">
+        Режим: {{ 'только уведомления о принятии' if cosplay2_status_mode == 'public' else 'уведомления обо всех статусах' }}.
+      </p>
+    {% else %}
+      <p class="meta"><strong>Профиль Cosplay2 не подключён</strong></p>
+      <p class="muted small-note">Выберите режим ниже и сохраните настройки.</p>
+    {% endif %}
+  </div>
   <form method="post" action="/profile/cosplay2" class="grid one-col top-offset" autocomplete="off">
     <label>
       Режим уведомлений
@@ -257,7 +271,7 @@
       </select>
     </label>
 
-    <div id="cosplay2-public-settings" class="grid one-col">
+    <div id="cosplay2-public-settings" class="grid one-col" {% if cosplay2_status_mode != 'public' %}style="display: none;"{% endif %}>
       <label>
         Код или ссылка на профиль Cosplay2
         <input
@@ -273,7 +287,7 @@
       </p>
     </div>
 
-    <div id="cosplay2-private-settings" class="grid two-col">
+    <div id="cosplay2-private-settings" class="grid two-col" {% if cosplay2_status_mode != 'private' %}style="display: none;"{% endif %}>
       {% if cosplay2_has_private_credentials %}
         <p class="meta">✓ Логин и пароль сохранены в зашифрованном виде.</p>
       {% endif %}
@@ -315,8 +329,12 @@
     const privateSettings = document.getElementById("cosplay2-private-settings");
     if (!mode || !publicSettings || !privateSettings) return;
     const updateVisibility = () => {
-      publicSettings.hidden = mode.value !== "public";
-      privateSettings.hidden = mode.value !== "private";
+      const publicActive = mode.value === "public";
+      const privateActive = mode.value === "private";
+      publicSettings.style.display = publicActive ? "" : "none";
+      privateSettings.style.display = privateActive ? "" : "none";
+      publicSettings.querySelectorAll("input").forEach((input) => { input.disabled = !publicActive; });
+      privateSettings.querySelectorAll("input").forEach((input) => { input.disabled = !privateActive; });
     };
     mode.addEventListener("change", updateVisibility);
     updateVisibility();
