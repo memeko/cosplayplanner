@@ -155,6 +155,17 @@ class Cosplay2Client:
         response.raise_for_status()
         return [item for item in parse_applications_payload(response.json()) if item.status == "approved"]
 
+    def get_user_profile_name(self, user_id: int) -> str:
+        response = self.session.get(
+            f"{self.base_url}/api/users/get",
+            params={"user_id": int(user_id)},
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        user = payload.get("user") if isinstance(payload, dict) else None
+        return str(user.get("title") or "").strip() if isinstance(user, dict) else ""
+
 
 def parse_public_profile_reference(value: str | None) -> tuple[int, str]:
     raw = str(value or "").strip()
@@ -172,4 +183,6 @@ def parse_public_profile_reference(value: str | None) -> tuple[int, str]:
     ):
         raise ValueError("Use a Cosplay2 user code or an https://*.cosplay2.ru/users/… link")
     user_id = int(match.group(1))
-    return user_id, f"https://{hostname}/users/{user_id}"
+    # User profiles are global, so keep one stable canonical link even when an
+    # event subdomain was pasted.
+    return user_id, f"https://cosplay2.ru/users/{user_id}"

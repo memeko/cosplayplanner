@@ -652,6 +652,7 @@ COSPLAY2_STATUS_MODE_GROUP = "cosplay2_status_mode"
 COSPLAY2_PUBLIC_PROFILE_GROUP = "cosplay2_public_profile"
 COSPLAY2_PRIVATE_USERNAME_GROUP = "cosplay2_private_username"
 COSPLAY2_PRIVATE_PASSWORD_GROUP = "cosplay2_private_password"
+COSPLAY2_PROFILE_NAME_GROUP = "cosplay2_profile_name"
 COSPLAY2_STATUS_INITIALIZED_GROUP = "cosplay2_status_initialized"
 COSPLAY2_STATUS_MODES = {"off", "public", "private"}
 HOME_FAVORITE_GROUP_PREFIX = "home_favorite_"
@@ -12489,12 +12490,14 @@ def sync_cosplay2_application_statuses() -> int:
                 client = Cosplay2Client()
                 if mode == "public":
                     reference = get_user_option_value(db, planner_user.id, COSPLAY2_PUBLIC_PROFILE_GROUP)
+                    external_user_id, _profile_url = parse_public_profile_reference(reference)
                     applications = client.get_public_applications(reference)
                 else:
                     username = get_secret_user_option_value(db, planner_user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
                     password = get_secret_user_option_value(db, planner_user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
                     external_user_id = client.authenticate(username, password)
                     applications = client.get_applications(external_user_id)
+                profile_name = client.get_user_profile_name(external_user_id)
             except (requests.RequestException, RuntimeError, ValueError):
                 continue
 
@@ -12553,6 +12556,8 @@ def sync_cosplay2_application_statuses() -> int:
                 db.add(FestivalNotification(user_id=planner_user.id, message=message))
                 changed_count += 1
             set_user_option_value(db, planner_user.id, COSPLAY2_STATUS_INITIALIZED_GROUP, "1")
+            if profile_name:
+                set_user_option_value(db, planner_user.id, COSPLAY2_PROFILE_NAME_GROUP, profile_name[:255])
         db.commit()
     return changed_count
 
@@ -23570,6 +23575,7 @@ def profile_page(request: Request, db: Session = Depends(get_db)):
     )
     cosplay2_status_mode = get_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP)
     cosplay2_public_profile = get_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP)
+    cosplay2_profile_name = get_user_option_value(db, user.id, COSPLAY2_PROFILE_NAME_GROUP)
     cosplay2_private_username_stored = bool(
         get_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
     )
@@ -23619,6 +23625,7 @@ def profile_page(request: Request, db: Session = Depends(get_db)):
         cosplay2_status_mode=cosplay2_status_mode,
         cosplay2_public_profile=cosplay2_public_profile,
         cosplay2_has_private_credentials=cosplay2_has_private_credentials,
+        cosplay2_profile_name=cosplay2_profile_name,
     )
 
 
@@ -23784,20 +23791,25 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
     old_username = get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
     old_password = get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
     public_profile = ""
+    profile_name = ""
     username = ""
     password = ""
 
     try:
         if mode == "public":
             raw_reference = str(form.get("cosplay2_public_profile") or "").strip()
-            _external_user_id, public_profile = parse_public_profile_reference(raw_reference)
-            Cosplay2Client().get_public_applications(public_profile)
+            external_user_id, public_profile = parse_public_profile_reference(raw_reference)
+            client = Cosplay2Client()
+            client.get_public_applications(public_profile)
+            profile_name = client.get_user_profile_name(external_user_id)
         elif mode == "private":
             username = str(form.get("cosplay2_username") or "").strip() or old_username
             password = str(form.get("cosplay2_password") or "").strip() or old_password
             if not username or not password:
                 raise ValueError("Укажите логин и пароль Cosplay2.")
-            Cosplay2Client().authenticate(username, password)
+            client = Cosplay2Client()
+            external_user_id = client.authenticate(username, password)
+            profile_name = client.get_user_profile_name(external_user_id)
     except (requests.RequestException, RuntimeError, ValueError) as exc:
         error_text = str(exc).strip()
         if mode == "public":
@@ -23819,6 +23831,7 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
     set_user_option_value(db, user.id, COSPLAY2_PUBLIC_PROFILE_GROUP, public_profile if mode == "public" else "")
     set_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP, username if mode == "private" else "")
     set_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP, password if mode == "private" else "")
+    set_user_option_value(db, user.id, COSPLAY2_PROFILE_NAME_GROUP, profile_name[:255] if mode != "off" else "")
     if configuration_changed:
         db.execute(delete(Cosplay2ApplicationState).where(Cosplay2ApplicationState.user_id == user.id))
         set_user_option_value(db, user.id, COSPLAY2_STATUS_INITIALIZED_GROUP, "")

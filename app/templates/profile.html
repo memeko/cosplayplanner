@@ -244,6 +244,9 @@
     Выберите, какие изменения заявок Cosplay2 должен присылать в привязанные Telegram и VK.
     Первый запуск только запоминает уже существующие заявки.
   </p>
+  {% if cosplay2_profile_name %}
+    <p class="meta top-offset">Привязан профиль: <strong>{{ cosplay2_profile_name }}</strong></p>
+  {% endif %}
   <form method="post" action="/profile/cosplay2" class="grid one-col top-offset" autocomplete="off">
     <label>
       Режим уведомлений
@@ -261,7 +264,7 @@
           type="text"
           name="cosplay2_public_profile"
           value="{{ cosplay2_public_profile or '' }}"
-          placeholder="33788 или https://td12.cosplay2.ru/users/33788"
+          placeholder="33788 или https://cosplay2.ru/users/33788"
           maxlength="500"
         />
       </label>
