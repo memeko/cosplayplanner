@@ -9555,6 +9555,7 @@ def telegram_set_bot_commands() -> None:
         {"command": "team_search", "description": "Опубликовать поиск команды"},
         {"command": "team_help", "description": "Найти заявку, где нужна помощь"},
         {"command": "my_festivals", "description": "Фестивали, куда я иду"},
+        {"command": "c2_applications", "description": "Мои заявки на Cosplay2"},
         {"command": "post_ideas", "description": "Идеи для постов"},
         {"command": "help", "description": "Справка по командам"},
         {"command": "login", "description": "Привязать аккаунт"},
@@ -9596,6 +9597,7 @@ BOT_HELP_TEXT = (
     "/team_search — опубликовать заявку поиска команды\n"
     "/team_help — посмотреть, кому нужна помощь\n"
     "/my_festivals — фестивали с отметкой «Я иду»\n"
+    "/c2_applications — последние заявки на Cosplay2\n"
     "/post_ideas — идеи для постов из контент-плана\n"
     "/reply текст — ответить на последний «голубь»\n"
     "/menu — открыть кнопки\n"
@@ -9613,6 +9615,7 @@ BOT_ACTION_ALIASES = {
     "/team_search": "team_search", "поиск команды": "team_search", "🤝 поиск команды": "team_search",
     "/team_help": "team_help", "хочу помочь": "team_help", "🙌 хочу помочь": "team_help",
     "/my_festivals": "my_festivals", "мои фестивали": "my_festivals", "⭐ мои фестивали": "my_festivals",
+    "/c2_applications": "c2_applications", "мои заявки на c2": "c2_applications", "🎭 мои заявки на c2": "c2_applications",
     "/post_ideas": "post_ideas", "идеи для постов": "post_ideas", "📝 идеи для постов": "post_ideas",
     "/help": "help", "help": "help", "помощь": "help",
     "/menu": "menu", "меню": "menu",
@@ -9630,6 +9633,7 @@ def bot_menu_keyboard_telegram() -> dict[str, Any]:
         [{"text": "📅 Дедлайны недели", "callback_data": "bot:deadlines"}],
         [{"text": "🎪 Фестивали 2 недели", "callback_data": "bot:festivals"}, {"text": "⭐ Мои фестивали", "callback_data": "bot:my_festivals"}],
         [{"text": "🏙 Поиск фестиваля по городу", "callback_data": "bot:festival_city"}],
+        [{"text": "🎭 Мои заявки на C2", "callback_data": "bot:c2_applications"}],
         [{"text": "🎂 ДР персонажей", "callback_data": "bot:character_birthdays"}],
         [{"text": "🤝 Поиск команды", "callback_data": "bot:team_search"}, {"text": "🙌 Хочу помочь", "callback_data": "bot:team_help"}],
         [{"text": "📝 Идеи для постов", "callback_data": "bot:post_ideas"}, {"text": "❔ Помощь", "callback_data": "bot:help"}],
@@ -10021,6 +10025,62 @@ def bot_post_ideas(db: Session, user: User) -> list[tuple[date, str, str]]:
     return sorted(unique.values(), key=lambda item: (item[0], item[1], item[2].casefold()))[:15]
 
 
+def bot_c2_applications_text(db: Session, user: User) -> str:
+    mode = get_user_option_value(db, user.id, COSPLAY2_STATUS_MODE_GROUP)
+    username = get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_USERNAME_GROUP)
+    password = get_secret_user_option_value(db, user.id, COSPLAY2_PRIVATE_PASSWORD_GROUP)
+    if mode != "private" or not username or not password:
+        return (
+            "🎭 Для просмотра заявок нужна авторизация Cosplay2. "
+            f"Откройте профиль Cosplay Planner и выберите «Все статусы — с авторизацией»:\n{APP_BASE_URL}/profile"
+        )
+
+    try:
+        client = Cosplay2Client()
+        external_user_id = client.authenticate(username, password)
+        applications = client.get_applications(external_user_id)
+    except (requests.RequestException, RuntimeError, ValueError):
+        return "🎭 Не удалось получить заявки Cosplay2. Проверьте авторизацию в профиле Planner и попробуйте позже."
+
+    if not applications:
+        return "🎭 В вашем профиле Cosplay2 заявки не найдены."
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for application in applications:
+        event_base_url = application.event_url.rsplit("/requests/", 1)[0] if "/requests/" in application.event_url else ""
+        group_key = event_base_url or application.event_title.casefold() or f"request:{application.request_id}"
+        group = grouped.setdefault(
+            group_key,
+            {
+                "title": application.event_title or "Фестиваль",
+                "sort_time": application.event_sort_time,
+                "applications": [],
+            },
+        )
+        group["sort_time"] = max(int(group.get("sort_time") or 0), application.event_sort_time)
+        group["applications"].append(application)
+
+    latest_groups = sorted(
+        grouped.values(),
+        key=lambda item: (int(item.get("sort_time") or 0), str(item.get("title") or "").casefold()),
+        reverse=True,
+    )[:3]
+    lines = ["🎭 Мои заявки на C2"]
+    for group in latest_groups:
+        lines.extend(["", f"🎪 {group['title']}"])
+        group_applications = sorted(
+            group["applications"],
+            key=lambda item: (int(item.number) if str(item.number).isdigit() else 0, item.request_id),
+            reverse=True,
+        )
+        for application in group_applications:
+            request_number = f"№{application.number}" if application.number else f"ID {application.request_id}"
+            nomination = application.title or "Номинация не указана"
+            lines.append(f"• {request_number} · {nomination} · {status_label(application.status)}")
+    result = "\n".join(lines)
+    return result if len(result) <= 3900 else result[:3880].rsplit("\n", 1)[0] + "\n…список сокращён"
+
+
 def bot_text_for_action(db: Session, user: User, action: str) -> str:
     if action == "deadlines":
         rows = bot_week_entries(db, user)[:30]
@@ -10085,6 +10145,8 @@ def run_bot_action(platform: str, identity: str, peer_id: str, action: str) -> t
         if action == "team_search":
             set_bot_flow_state(platform, identity)
             return "🤝 Кого вы ищете?", bot_team_category_buttons()
+        if action == "c2_applications":
+            return bot_c2_applications_text(db, user), []
         return bot_text_for_action(db, user, action), []
 
 

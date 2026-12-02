@@ -29,6 +29,7 @@ class Cosplay2Application:
     title: str = ""
     event_title: str = ""
     event_url: str = ""
+    event_sort_time: int = 0
 
 
 def status_label(value: str | None) -> str:
@@ -98,6 +99,7 @@ def parse_applications_payload(payload: Any) -> list[Cosplay2Application]:
                 title=str(row.get("t_title") or row.get("title") or row.get("nomination") or "").strip(),
                 event_title=str(event.get("title") or row.get("event_title") or "").strip(),
                 event_url=f"{base_url}/requests/{request_id}" if base_url else "",
+                event_sort_time=int(event.get("start_time") or event.get("dt_start_time") or 0),
             )
         )
     return result
