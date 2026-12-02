@@ -110,6 +110,17 @@ class Cosplay2Client:
             raise ValueError("Cosplay2 base URL must use https://cosplay2.ru")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.gateway_url = str(os.getenv("COSPLAY2_GATEWAY_URL", "") or "").strip().rstrip("/")
+        self.gateway_token = str(os.getenv("COSPLAY2_GATEWAY_TOKEN", "") or "").strip()
+        if bool(self.gateway_url) != bool(self.gateway_token):
+            raise ValueError("COSPLAY2_GATEWAY_URL and COSPLAY2_GATEWAY_TOKEN must be configured together")
+        if self.gateway_url:
+            parsed_gateway = urlparse(self.gateway_url)
+            if parsed_gateway.scheme != "https" or not parsed_gateway.hostname:
+                raise ValueError("COSPLAY2_GATEWAY_URL must be an HTTPS URL")
+        self._gateway_user_id = 0
+        self._gateway_profile_name = ""
+        self._gateway_applications: list[Cosplay2Application] | None = None
         self.session = requests.Session()
         # Cosplay2 is protected by a WAF that rejects obvious bot user agents
         # from some hosting networks. These requests reproduce the headers of
@@ -135,7 +146,32 @@ class Cosplay2Client:
                 raise ValueError("COSPLAY2_PROXY_URL must be an HTTP(S) proxy URL")
             self.session.proxies.update({"http": proxy_url, "https": proxy_url})
 
+    def _gateway_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self.gateway_url:
+            raise RuntimeError("Cosplay2 gateway is not configured")
+        response = self.session.post(
+            f"{self.gateway_url}{path}",
+            json=payload,
+            headers={"Authorization": f"Bearer {self.gateway_token}"},
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or not result.get("ok"):
+            raise RuntimeError(str(result.get("error") or "Cosplay2 gateway request failed"))
+        return result
+
     def authenticate(self, username: str, password: str) -> int:
+        if self.gateway_url:
+            result = self._gateway_post("/v1/private-applications", {"username": username, "password": password})
+            user = result.get("user") if isinstance(result.get("user"), dict) else {}
+            user_id = int(user.get("id") or 0)
+            if not user_id:
+                raise RuntimeError("Cosplay2 rejected credentials")
+            self._gateway_user_id = user_id
+            self._gateway_profile_name = str(user.get("title") or "").strip()
+            self._gateway_applications = parse_applications_payload(result.get("payload"))
+            return user_id
         check = self.session.post(
             f"{self.base_url}/api/users/logincheck",
             json={"name": username, "password": password},
@@ -156,6 +192,10 @@ class Cosplay2Client:
         return user_id
 
     def get_applications(self, user_id: int) -> list[Cosplay2Application]:
+        if self.gateway_url:
+            if int(user_id) != self._gateway_user_id or self._gateway_applications is None:
+                raise RuntimeError("Authenticate through the Cosplay2 gateway first")
+            return list(self._gateway_applications)
         response = self.session.post(
             f"{self.base_url}/api/users/get_events",
             # Do not use the `actual` filter: rejected and past applications
@@ -168,6 +208,9 @@ class Cosplay2Client:
 
     def get_public_applications(self, profile_reference: str) -> list[Cosplay2Application]:
         user_id, _profile_url = parse_public_profile_reference(profile_reference)
+        if self.gateway_url:
+            result = self._gateway_post("/v1/public-applications", {"user_id": user_id})
+            return [item for item in parse_applications_payload(result.get("payload")) if item.status == "approved"]
         # Seed the anonymous cookie on the main host. Opening /users/{id}
         # triggers Cosplay2's cross-subdomain autologin redirect chain, which
         # can loop for server-side clients even though the profile is valid.
@@ -182,6 +225,11 @@ class Cosplay2Client:
         return [item for item in parse_applications_payload(response.json()) if item.status == "approved"]
 
     def get_user_profile_name(self, user_id: int) -> str:
+        if self.gateway_url:
+            if int(user_id) == self._gateway_user_id and self._gateway_profile_name:
+                return self._gateway_profile_name
+            result = self._gateway_post("/v1/public-profile", {"user_id": int(user_id)})
+            return str(result.get("title") or "").strip()
         response = self.session.get(
             f"{self.base_url}/api/users/get",
             params={"user_id": int(user_id)},
@@ -194,6 +242,9 @@ class Cosplay2Client:
 
     def get_public_profile_name_from_page(self, profile_reference: str) -> str:
         user_id, profile_url = parse_public_profile_reference(profile_reference)
+        if self.gateway_url:
+            result = self._gateway_post("/v1/public-profile", {"user_id": user_id})
+            return str(result.get("title") or "").strip()
         # Establish the anonymous cookie on the main page first, avoiding the
         # cross-subdomain autologin redirect used for a cold profile request.
         seed = self.session.get(f"{self.base_url}/", timeout=self.timeout)
