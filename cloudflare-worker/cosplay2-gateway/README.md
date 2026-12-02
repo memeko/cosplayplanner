@@ -35,3 +35,5 @@ COSPLAY2_GATEWAY_TOKEN=значение_GATEWAY_TOKEN
 - Deploy command: `npx wrangler deploy`
 
 Имя Worker в Cloudflare должно быть `cosplay2-gateway`, как поле `name` в `wrangler.jsonc`. После сохранения настроек запустите новый deploy последнего коммита, а не retry старой сборки с прежней конфигурацией.
+
+Если мастер подключения позволяет выбрать только весь репозиторий `cosplayplanner`, оставьте Root directory пустым. Корневой `wrangler.jsonc` уже указывает entry point `cloudflare-worker/cosplay2-gateway/src/index.js`, поэтому стандартная команда `npx wrangler deploy` найдёт Worker автоматически.

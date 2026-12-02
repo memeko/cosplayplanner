@@ -1,0 +1,7 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cosplay2-gateway",
+  "main": "cloudflare-worker/cosplay2-gateway/src/index.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "e3223f64f0e90f64feae98474cd55628"
+}
