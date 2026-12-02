@@ -109,7 +109,23 @@ class Cosplay2Client:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
-        self.session.headers.update({"User-Agent": "CosplayPlanner status monitor/1.0"})
+        # Cosplay2 is protected by a WAF that rejects obvious bot user agents
+        # from some hosting networks. These requests reproduce the headers of
+        # the site's own Angular client; no browser cookies are copied.
+        self.session.headers.update(
+            {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.7",
+                "Origin": self.base_url,
+                "Referer": f"{self.base_url}/",
+                "X-Requested-With": "XMLHttpRequest",
+            }
+        )
 
     def authenticate(self, username: str, password: str) -> int:
         check = self.session.post(

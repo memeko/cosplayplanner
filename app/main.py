@@ -23826,6 +23826,12 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
             message = "Не удалось войти в Cosplay2. Проверьте логин и пароль."
         if error_text.startswith(("Укажите ", "Профиль Cosplay2 ")):
             message = error_text
+        elif isinstance(exc, requests.HTTPError) and exc.response is not None:
+            message += f" Cosplay2 ответил HTTP {exc.response.status_code}."
+        elif isinstance(exc, requests.Timeout):
+            message += " Сервер Cosplay2 не ответил вовремя."
+        elif isinstance(exc, requests.ConnectionError):
+            message += " Сервер Planner не смог соединиться с Cosplay2."
         add_flash(request, message, "error")
         return redirect("/profile")
 
