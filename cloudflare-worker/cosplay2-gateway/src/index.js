@@ -1,4 +1,7 @@
-const COSPLAY2 = "https://cosplay2.ru";
+// The main host tarpits requests from some datacenter/Worker networks. The
+// festival subdomains expose the same global users API and authentication,
+// but are routed through a separate WAF policy.
+const COSPLAY2 = "https://td12.cosplay2.ru";
 const fetchCosplay2 = (url, options = {}) => fetch(url, {
   ...options,
   signal: AbortSignal.timeout(12000),
