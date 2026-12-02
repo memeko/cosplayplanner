@@ -24,3 +24,14 @@ COSPLAY2_GATEWAY_TOKEN=значение_GATEWAY_TOKEN
 ```
 
 После изменения переменных перезапустите приложение. Worker не хранит логины, пароли или cookies; они существуют только во время одного запроса.
+
+## Развёртывание из подключённого GitHub-репозитория
+
+Создавайте именно **Worker**, не статический Pages-сайт. В настройках **Settings → Build** укажите:
+
+- Production branch: `main`
+- Root directory: `cloudflare-worker/cosplay2-gateway`
+- Build command: оставить пустым
+- Deploy command: `npx wrangler deploy`
+
+Имя Worker в Cloudflare должно быть `cosplay2-gateway`, как поле `name` в `wrangler.jsonc`. После сохранения настроек запустите новый deploy последнего коммита, а не retry старой сборки с прежней конфигурацией.
