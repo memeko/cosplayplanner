@@ -43,13 +43,41 @@ const validUserId = (value) => {
   return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 999999999999 ? parsed : 0;
 };
 
+const allowedCosplay2Redirect = (location, sourceUrl) => {
+  if (!location) return "";
+  const target = new URL(location, sourceUrl);
+  const host = target.hostname.toLowerCase();
+  if (target.protocol !== "https:" || !(host === "cosplay2.ru" || host.endsWith(".cosplay2.ru"))) {
+    throw new Error("Cosplay2 returned an unsafe redirect");
+  }
+  return target.toString();
+};
+
 const seedAnonymousCookie = async () => {
-  const response = await fetchCosplay2(`${COSPLAY2}/`, {
+  const sourceUrl = `${COSPLAY2}/`;
+  const response = await fetchCosplay2(sourceUrl, {
     headers: browserHeaders(),
     redirect: "manual",
   });
-  if (!response.ok) throw new Error(`Cosplay2 homepage returned HTTP ${response.status}`);
-  return cookiePair(response);
+  if (response.ok) return cookiePair(response);
+  if (![301, 302, 303, 307, 308].includes(response.status)) {
+    throw new Error(`Cosplay2 homepage returned HTTP ${response.status}`);
+  }
+
+  // A cold request to an event subdomain is redirected once through the main
+  // host's anonymous autologin endpoint. Follow only that validated URL and
+  // capture auth_ssid; do not automatically forward headers across origins.
+  const autologinUrl = allowedCosplay2Redirect(response.headers.get("location"), sourceUrl);
+  const autologin = await fetchCosplay2(autologinUrl, {
+    headers: browserHeaders(),
+    redirect: "manual",
+  });
+  if (![200, 301, 302, 303, 307, 308].includes(autologin.status)) {
+    throw new Error(`Cosplay2 autologin returned HTTP ${autologin.status}`);
+  }
+  const cookie = cookiePair(autologin) || cookiePair(response);
+  if (!cookie) throw new Error("Cosplay2 autologin did not return an anonymous cookie");
+  return cookie;
 };
 
 const fetchEvents = async (userId, cookie) => {
