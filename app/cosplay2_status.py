@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -126,6 +128,12 @@ class Cosplay2Client:
                 "X-Requested-With": "XMLHttpRequest",
             }
         )
+        proxy_url = str(os.getenv("COSPLAY2_PROXY_URL", "") or "").strip()
+        if proxy_url:
+            parsed_proxy = urlparse(proxy_url)
+            if parsed_proxy.scheme not in {"http", "https"} or not parsed_proxy.hostname:
+                raise ValueError("COSPLAY2_PROXY_URL must be an HTTP(S) proxy URL")
+            self.session.proxies.update({"http": proxy_url, "https": proxy_url})
 
     def authenticate(self, username: str, password: str) -> int:
         check = self.session.post(
@@ -183,6 +191,47 @@ class Cosplay2Client:
         payload = response.json()
         user = payload.get("user") if isinstance(payload, dict) else None
         return str(user.get("title") or "").strip() if isinstance(user, dict) else ""
+
+    def get_public_profile_name_from_page(self, profile_reference: str) -> str:
+        user_id, profile_url = parse_public_profile_reference(profile_reference)
+        # Establish the anonymous cookie on the main page first, avoiding the
+        # cross-subdomain autologin redirect used for a cold profile request.
+        seed = self.session.get(f"{self.base_url}/", timeout=self.timeout)
+        seed.raise_for_status()
+        response = self.session.get(profile_url, timeout=self.timeout)
+        response.raise_for_status()
+
+        blocks = re.findall(
+            r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+            response.text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        def find_person_name(value: Any) -> str:
+            if isinstance(value, dict):
+                item_type = str(value.get("@type") or "").lower()
+                item_url = str(value.get("url") or value.get("@id") or "")
+                if item_type == "person" and item_url.rstrip("/").endswith(f"/users/{user_id}"):
+                    return str(value.get("name") or "").strip()
+                for nested in value.values():
+                    found = find_person_name(nested)
+                    if found:
+                        return found
+            elif isinstance(value, list):
+                for nested in value:
+                    found = find_person_name(nested)
+                    if found:
+                        return found
+            return ""
+
+        for block in blocks:
+            try:
+                profile_name = find_person_name(json.loads(block.strip()))
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if profile_name:
+                return profile_name
+        return ""
 
 
 def parse_public_profile_reference(value: str | None) -> tuple[int, str]:

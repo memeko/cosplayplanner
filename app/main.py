@@ -23806,7 +23806,7 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
             raw_reference = str(form.get("cosplay2_public_profile") or "").strip()
             external_user_id, public_profile = parse_public_profile_reference(raw_reference)
             client = Cosplay2Client()
-            profile_name = client.get_user_profile_name(external_user_id)
+            profile_name = client.get_public_profile_name_from_page(public_profile)
             if not profile_name:
                 raise ValueError("Профиль Cosplay2 с таким кодом не найден.")
         elif mode == "private":
