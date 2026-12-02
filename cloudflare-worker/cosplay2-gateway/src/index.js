@@ -1,4 +1,8 @@
 const COSPLAY2 = "https://cosplay2.ru";
+const fetchCosplay2 = (url, options = {}) => fetch(url, {
+  ...options,
+  signal: AbortSignal.timeout(12000),
+});
 
 const browserHeaders = (cookie = "") => {
   const headers = {
@@ -37,7 +41,7 @@ const validUserId = (value) => {
 };
 
 const seedAnonymousCookie = async () => {
-  const response = await fetch(`${COSPLAY2}/`, {
+  const response = await fetchCosplay2(`${COSPLAY2}/`, {
     headers: browserHeaders(),
     redirect: "manual",
   });
@@ -46,7 +50,7 @@ const seedAnonymousCookie = async () => {
 };
 
 const fetchEvents = async (userId, cookie) => {
-  const response = await fetch(`${COSPLAY2}/api/users/get_events`, {
+  const response = await fetchCosplay2(`${COSPLAY2}/api/users/get_events`, {
     method: "POST",
     headers: { ...browserHeaders(cookie), "Content-Type": "application/json" },
     body: JSON.stringify({ userId, wid: randomWid() }),
@@ -58,7 +62,7 @@ const fetchEvents = async (userId, cookie) => {
 
 const publicProfile = async (userId) => {
   const cookie = await seedAnonymousCookie();
-  const response = await fetch(`${COSPLAY2}/users/${userId}`, {
+  const response = await fetchCosplay2(`${COSPLAY2}/users/${userId}`, {
     headers: browserHeaders(cookie),
     redirect: "manual",
   });
@@ -76,7 +80,7 @@ const privateApplications = async (username, password) => {
   if (!username || !password || username.length > 255 || password.length > 512) {
     throw new Error("Cosplay2 credentials are missing");
   }
-  const checkResponse = await fetch(`${COSPLAY2}/api/users/logincheck`, {
+  const checkResponse = await fetchCosplay2(`${COSPLAY2}/api/users/logincheck`, {
     method: "POST",
     headers: { ...browserHeaders(), "Content-Type": "application/json" },
     body: JSON.stringify({ name: username, password }),
@@ -96,7 +100,7 @@ const privateApplications = async (username, password) => {
     rememberme: "1",
     returnto: COSPLAY2,
   });
-  const loginResponse = await fetch(`${COSPLAY2}/api/users/login`, {
+  const loginResponse = await fetchCosplay2(`${COSPLAY2}/api/users/login`, {
     method: "POST",
     headers: { ...browserHeaders(), "Content-Type": "application/x-www-form-urlencoded" },
     body: form,

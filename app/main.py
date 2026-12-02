@@ -23826,6 +23826,8 @@ async def profile_cosplay2_update(request: Request, db: Session = Depends(get_db
             message = "Не удалось войти в Cosplay2. Проверьте логин и пароль."
         if error_text.startswith(("Укажите ", "Профиль Cosplay2 ")):
             message = error_text
+        elif error_text.startswith("Cosplay2 gateway:"):
+            message += f" Шлюз сообщил: {error_text.removeprefix('Cosplay2 gateway:').strip()}"
         elif isinstance(exc, requests.HTTPError) and exc.response is not None:
             message += f" Cosplay2 ответил HTTP {exc.response.status_code}."
         elif isinstance(exc, requests.Timeout):

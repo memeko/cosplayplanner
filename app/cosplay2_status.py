@@ -153,12 +153,17 @@ class Cosplay2Client:
             f"{self.gateway_url}{path}",
             json=payload,
             headers={"Authorization": f"Bearer {self.gateway_token}"},
-            timeout=self.timeout,
+            timeout=max(self.timeout, 50),
         )
-        response.raise_for_status()
-        result = response.json()
+        try:
+            result = response.json()
+        except requests.JSONDecodeError:
+            result = {}
+        if not response.ok:
+            error = str(result.get("error") or f"HTTP {response.status_code}").strip()
+            raise RuntimeError(f"Cosplay2 gateway: {error}")
         if not isinstance(result, dict) or not result.get("ok"):
-            raise RuntimeError(str(result.get("error") or "Cosplay2 gateway request failed"))
+            raise RuntimeError(f"Cosplay2 gateway: {str(result.get('error') or 'request failed')}")
         return result
 
     def authenticate(self, username: str, password: str) -> int:
