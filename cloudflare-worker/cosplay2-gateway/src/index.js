@@ -146,6 +146,37 @@ const privateApplications = async (username, password) => {
   return { user: { id: userId, title: String(user.title || user.name || "") }, payload };
 };
 
+const festivalCatalog = async () => {
+  const cookie = await seedAnonymousCookie();
+  const response = await fetchCosplay2(`${COSPLAY2}/`, {
+    headers: { ...browserHeaders(cookie), "Accept": "text/html,application/xhtml+xml" },
+    redirect: "manual",
+  });
+  if (!response.ok) throw new Error(`Cosplay2 festival catalog returned HTTP ${response.status}`);
+  const html = await response.text();
+  if (!html.includes("application/ld+json")) throw new Error("Cosplay2 festival catalog has no structured events");
+  return html;
+};
+
+const validEventUrl = (value) => {
+  const target = new URL(String(value || ""));
+  const host = target.hostname.toLowerCase();
+  if (target.protocol !== "https:" || !(host === "cosplay2.ru" || host.endsWith(".cosplay2.ru"))) {
+    throw new Error("Invalid Cosplay2 event URL");
+  }
+  return `${target.protocol}//${target.host}`;
+};
+
+const eventRequestState = async (eventUrl) => {
+  const origin = validEventUrl(eventUrl);
+  const response = await fetchCosplay2(`${origin}/api/events/get_newrequest_state`, {
+    headers: { ...browserHeaders(), "Origin": origin, "Referer": `${origin}/create_request` },
+    redirect: "manual",
+  });
+  if (!response.ok) throw new Error(`Cosplay2 nominations returned HTTP ${response.status}`);
+  return response.json();
+};
+
 export default {
   async fetch(request, env) {
     if (request.method !== "POST") return jsonResponse({ ok: false, error: "POST required" }, 405);
@@ -172,6 +203,12 @@ export default {
       if (path === "/v1/private-applications") {
         const result = await privateApplications(String(body.username || ""), String(body.password || ""));
         return jsonResponse({ ok: true, ...result });
+      }
+      if (path === "/v1/festival-catalog") {
+        return jsonResponse({ ok: true, html: await festivalCatalog() });
+      }
+      if (path === "/v1/event-request-state") {
+        return jsonResponse({ ok: true, payload: await eventRequestState(body.event_url) });
       }
       return jsonResponse({ ok: false, error: "Not found" }, 404);
     } catch (error) {

@@ -38583,9 +38583,7 @@ def load_cosplay2_nominations_for_urls(
 
     def fetch(target: tuple[str, str]) -> tuple[str, list[dict[str, str]], date | None]:
         api_url, event_url = target
-        response = requests.get(api_url, timeout=(2, 4), headers={"Accept": "application/json"})
-        response.raise_for_status()
-        payload = response.json()
+        payload = Cosplay2Client(timeout=15).get_event_request_state(event_url)
         return (
             api_url,
             parse_nominations_payload(payload, event_url),
@@ -38600,7 +38598,7 @@ def load_cosplay2_nominations_for_urls(
                 loaded[api_url] = nominations
                 if submission_deadline:
                     deadlines[api_url] = submission_deadline
-            except (requests.RequestException, ValueError):
+            except (requests.RequestException, RuntimeError, ValueError):
                 failed += 1
     return loaded, deadlines, failed
 
@@ -41796,13 +41794,17 @@ def festivals_import_cosplay2(request: Request, db: Session = Depends(get_db)):
         return redirect("/festivals")
 
     try:
-        response = requests.get("https://cosplay2.ru/", timeout=20)
-        response.raise_for_status()
-    except requests.RequestException:
-        add_flash(request, "Не удалось получить данные с cosplay2.ru", "error")
+        catalog_html = Cosplay2Client(timeout=20).get_festival_catalog_html()
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        error_text = re.sub(r"\s+", " ", str(exc)).strip()[:240]
+        add_flash(
+            request,
+            "Не удалось получить данные с cosplay2.ru" + (f": {error_text}" if error_text else "."),
+            "error",
+        )
         return redirect("/festivals")
 
-    parsed_events = parse_events_from_homepage(response.text)
+    parsed_events = parse_events_from_homepage(catalog_html)
 
     if not parsed_events:
         add_flash(request, "На cosplay2.ru не удалось найти структурированные данные фестивалей.", "error")
@@ -41957,10 +41959,9 @@ def festival_load_cosplay2_nominations(
     source_url = festival_cosplay2_source_url(target)
     if not source_url:
         try:
-            homepage = requests.get("https://cosplay2.ru/", timeout=(4, 15), headers={"Accept": "text/html"})
-            homepage.raise_for_status()
-            candidates = parse_events_from_homepage(homepage.text)
-        except requests.RequestException:
+            catalog_html = Cosplay2Client(timeout=20).get_festival_catalog_html()
+            candidates = parse_events_from_homepage(catalog_html)
+        except (requests.RequestException, RuntimeError, ValueError):
             candidates = []
 
         best_event = None
@@ -41987,11 +41988,14 @@ def festival_load_cosplay2_nominations(
         return redirect("/festivals")
 
     try:
-        response = requests.get(api_url, timeout=(4, 15), headers={"Accept": "application/json"})
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError):
-        add_flash(request, "Cosplay2 не вернул данные номинаций.", "error")
+        payload = Cosplay2Client(timeout=20).get_event_request_state(source_url)
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        error_text = re.sub(r"\s+", " ", str(exc)).strip()[:240]
+        add_flash(
+            request,
+            "Cosplay2 не вернул данные номинаций" + (f": {error_text}" if error_text else "."),
+            "error",
+        )
         return redirect("/festivals")
 
     incoming = parse_nominations_payload(payload, source_url)

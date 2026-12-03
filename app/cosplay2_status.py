@@ -168,6 +168,43 @@ class Cosplay2Client:
             raise RuntimeError(f"Cosplay2 gateway: {str(result.get('error') or 'request failed')}")
         return result
 
+    def get_festival_catalog_html(self) -> str:
+        if self.gateway_url:
+            result = self._gateway_post("/v1/festival-catalog", {})
+            html = str(result.get("html") or "")
+            if not html:
+                raise RuntimeError("Cosplay2 gateway returned an empty festival catalog")
+            return html
+        response = self.session.get(
+            f"{self.base_url}/",
+            headers={"Accept": "text/html,application/xhtml+xml"},
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        return response.text
+
+    def get_event_request_state(self, event_url: str) -> dict[str, Any]:
+        normalized = str(event_url or "").strip().rstrip("/")
+        parsed = urlparse(normalized)
+        hostname = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (hostname == "cosplay2.ru" or hostname.endswith(".cosplay2.ru")):
+            raise ValueError("Invalid Cosplay2 event URL")
+        if self.gateway_url:
+            result = self._gateway_post("/v1/event-request-state", {"event_url": normalized})
+            payload = result.get("payload")
+            if not isinstance(payload, dict):
+                raise RuntimeError("Cosplay2 gateway returned invalid nomination data")
+            return payload
+        response = self.session.get(
+            f"{normalized}/api/events/get_newrequest_state",
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("Cosplay2 returned invalid nomination data")
+        return payload
+
     def authenticate(self, username: str, password: str) -> int:
         if self.gateway_url:
             result = self._gateway_post("/v1/private-applications", {"username": username, "password": password})
