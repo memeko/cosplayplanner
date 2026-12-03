@@ -580,17 +580,12 @@
       {% endif %}
       {% set cosplay2_api_url = festival_cosplay2_api_urls_by_id.get(festival.id) %}
       {% set is_raf_import = festival.id in festival_raf_import_ids %}
-      {% if can_force_refresh_cosplay2_nominations and (cosplay2_api_url or is_raf_import) %}
-        <button
-          type="button"
-          class="btn festival-nominations-import-button"
-          data-source-url="{{ cosplay2_api_url or '' }}"
-          data-save-url="/festivals/{{ festival.id }}/refresh-cosplay2-nominations"
-          data-festival-name="{{ festival.name }}"
-          data-festival-city="{{ festival.city or '' }}"
-          data-festival-date="{{ festival.event_date.isoformat() if festival.event_date else '' }}"
-          data-raf-import="{{ '1' if is_raf_import else '0' }}"
-        >{{ 'Найти номинации на Cosplay2' if is_raf_import else 'Импортировать номинации' }}</button>
+      {% if can_force_refresh_cosplay2_nominations %}
+        <form method="post" action="/festivals/{{ festival.id }}/load-cosplay2-nominations">
+          <button type="submit" class="btn" onclick="return confirm('Найти и загрузить номинации с Cosplay2?');">
+            {{ 'Найти номинации на Cosplay2' if is_raf_import else 'Обновить номинации с Cosplay2' }}
+          </button>
+        </form>
       {% endif %}
       {% if not festival.is_global_announcement %}
         <form method="post" action="/festivals/{{ festival.id }}/delete" onsubmit="return confirm('Удалить фестиваль?');">

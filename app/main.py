@@ -1502,6 +1502,7 @@ def apply_schema_migrations() -> None:
             ("vk_screen_name", "VARCHAR(255)"),
             ("yandex_user_id", "VARCHAR(64)"),
             ("avatar_path", "VARCHAR(255)"),
+            ("calendar_subscription_token", "VARCHAR(128)"),
         ],
         "home_news": [
             ("plaque_text", "VARCHAR(80)"),
@@ -16195,6 +16196,24 @@ def current_user(request: Request, db: Session) -> User | None:
     return user
 
 
+def calendar_subscription_user(request: Request, db: Session) -> User | None:
+    token = str(request.query_params.get("subscription", "") or "").strip()
+    if not token:
+        return None
+    return db.execute(
+        select(User).where(User.calendar_subscription_token == token)
+    ).scalar_one_or_none()
+
+
+def ensure_calendar_subscription_token(user: User, db: Session) -> str:
+    token = str(user.calendar_subscription_token or "").strip()
+    if token:
+        return token
+    user.calendar_subscription_token = secrets.token_urlsafe(32)
+    db.commit()
+    return str(user.calendar_subscription_token)
+
+
 SECRET_OPTION_PREFIX = "enc1:"
 
 
@@ -30091,6 +30110,13 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
     if not user:
         return redirect("/login")
 
+    subscription_token = ensure_calendar_subscription_token(user, db)
+    subscription_base_url = str(request.base_url).rstrip("/")
+    calendar_subscription_urls = {
+        "events": f"{subscription_base_url}/my-calendar/export.ics?subscription={subscription_token}",
+        "content": f"{subscription_base_url}/my-calendar/content/export.ics?subscription={subscription_token}",
+    }
+
     active_view = normalize_calendar_view(request.query_params.get("view"))
     content_section = str(request.query_params.get("content_section", "plan")).strip().lower()
     if content_section not in {"plan", "lab"}:
@@ -30838,6 +30864,7 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
         content_owner=content_owner,
         content_owner_id=content_owner_id,
         content_owner_candidates=content_owner_candidates,
+        calendar_subscription_urls=calendar_subscription_urls,
         content_manager_users=content_manager_users,
         content_can_manage_connections=content_can_manage_connections,
         content_can_manage_manager_access=content_can_manage_manager_access,
@@ -32858,7 +32885,7 @@ def append_ics_event(
     lines.extend(
         [
             "BEGIN:VEVENT",
-            f"UID:{uid_prefix}-{uuid.uuid4().hex[:12]}@cosplay-planner.local",
+            f"UID:{uid_prefix}@cosplay-planner.local",
             f"DTSTAMP:{dtstamp}",
             f"SUMMARY:{esc_ics(summary)}",
         ]
@@ -32888,7 +32915,11 @@ def append_ics_event(
 
 @app.get("/my-calendar/export.ics")
 def my_calendar_export_ics(request: Request, db: Session = Depends(get_db)):
-    user = current_user(request, db)
+    subscription_token = str(request.query_params.get("subscription", "") or "").strip()
+    subscription_user = calendar_subscription_user(request, db)
+    if subscription_token and not subscription_user:
+        raise HTTPException(status_code=404, detail="Календарная подписка не найдена")
+    user = subscription_user or current_user(request, db)
     if not user:
         return redirect("/login")
 
@@ -33123,17 +33154,24 @@ def my_calendar_export_ics(request: Request, db: Session = Depends(get_db)):
 
 @app.get("/my-calendar/content/export.ics")
 def my_calendar_content_export_ics(request: Request, db: Session = Depends(get_db)):
-    user = current_user(request, db)
+    subscription_token = str(request.query_params.get("subscription", "") or "").strip()
+    subscription_user = calendar_subscription_user(request, db)
+    if subscription_token and not subscription_user:
+        raise HTTPException(status_code=404, detail="Календарная подписка не найдена")
+    user = subscription_user or current_user(request, db)
     if not user:
         return redirect("/login")
-    access_redirect = ensure_content_plan_access(request, user, db)
-    if access_redirect:
-        return access_redirect
-
-    content_scope = get_content_scope_for_request(request, user)
-    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db)
-    if owner_redirect or not content_owner:
-        return owner_redirect or content_calendar_redirect(request, user)
+    if subscription_user:
+        content_scope = CONTENT_SCOPE_PERSONAL
+        content_owner = subscription_user
+    else:
+        access_redirect = ensure_content_plan_access(request, user, db)
+        if access_redirect:
+            return access_redirect
+        content_scope = get_content_scope_for_request(request, user)
+        content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db)
+        if owner_redirect or not content_owner:
+            return owner_redirect or content_calendar_redirect(request, user)
 
     today = date.today()
     posts = db.execute(
@@ -33193,6 +33231,17 @@ def my_calendar_content_export_ics(request: Request, db: Session = Depends(get_d
             )
         },
     )
+
+
+@app.post("/my-calendar/subscriptions/regenerate")
+def regenerate_calendar_subscription(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    user.calendar_subscription_token = secrets.token_urlsafe(32)
+    db.commit()
+    add_flash(request, "Ссылки календарных подписок обновлены. Старые ссылки отключены.", "success")
+    return redirect("/my-calendar")
 
 
 def project_board_fandom_options(db: Session, user: User) -> list[str]:
@@ -38390,8 +38439,13 @@ def import_cosplay2_events_for_user(db: Session, user: User, parsed_events: list
                 existing.city = event.city
                 changed = True
 
-            if event.event_date and not existing.event_date:
+            # Cosplay2 subdomains are sometimes reused for the next season.
+            # Keeping the old date makes the refreshed card immediately disappear
+            # from the active festival list, so the source date is authoritative.
+            if event.event_date and existing.event_date != event.event_date:
                 existing.event_date = event.event_date
+                if existing.event_end_date and existing.event_end_date < event.event_date:
+                    existing.event_end_date = None
                 changed = True
 
             if event.submission_deadline and existing.submission_deadline != event.submission_deadline:
@@ -41879,6 +41933,94 @@ def festival_refresh_cosplay2_nominations(
             "submission_deadline": imported_deadline.isoformat() if imported_deadline else "",
         }
     )
+
+
+@app.post("/festivals/{festival_id}/load-cosplay2-nominations")
+def festival_load_cosplay2_nominations(
+    festival_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Find the matching Cosplay2 event and import its nomination links server-side."""
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    if not is_primary_admin_user(user):
+        add_flash(request, "Загрузка номинаций доступна только главному админу.", "error")
+        return redirect("/festivals")
+
+    target = db.get(Festival, int(festival_id))
+    if not target:
+        add_flash(request, "Карточка фестиваля не найдена.", "error")
+        return redirect("/festivals")
+
+    source_url = festival_cosplay2_source_url(target)
+    if not source_url:
+        try:
+            homepage = requests.get("https://cosplay2.ru/", timeout=(4, 15), headers={"Accept": "text/html"})
+            homepage.raise_for_status()
+            candidates = parse_events_from_homepage(homepage.text)
+        except requests.RequestException:
+            candidates = []
+
+        best_event = None
+        best_score = 0
+        for candidate in candidates:
+            if target.event_date and candidate.event_date and target.event_date != candidate.event_date:
+                continue
+            name_score = festival_multiscript_search_score(target.name, candidate.name)
+            if name_score < 560:
+                continue
+            score = name_score
+            if target.event_date and candidate.event_date == target.event_date:
+                score += 180
+            if target.city and candidate.city and city_matches(target.city, candidate.city):
+                score += 100
+            if score > best_score:
+                best_event, best_score = candidate, score
+        if best_event and best_score >= 680:
+            source_url = best_event.url
+
+    api_url = nomination_api_url(source_url)
+    if not api_url:
+        add_flash(request, "Не удалось найти соответствующий фестиваль на Cosplay2.", "error")
+        return redirect("/festivals")
+
+    try:
+        response = requests.get(api_url, timeout=(4, 15), headers={"Accept": "application/json"})
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        add_flash(request, "Cosplay2 не вернул данные номинаций.", "error")
+        return redirect("/festivals")
+
+    incoming = parse_nominations_payload(payload, source_url)
+    deadline = parse_submission_deadline_payload(payload)
+    if not incoming and not deadline:
+        add_flash(request, "У фестиваля на Cosplay2 пока нет открытых номинаций или дедлайна.", "info")
+        return redirect("/festivals")
+
+    match_conditions = [Festival.id == int(target.id)]
+    if target.import_external_id:
+        match_conditions.append(Festival.import_external_id == target.import_external_id)
+    if target.url:
+        match_conditions.append(Festival.url == target.url)
+    matches = db.execute(select(Festival).where(or_(*match_conditions))).scalars().all()
+    changed_count = 0
+    for festival in matches:
+        changed = merge_cosplay2_nominations_into_festival(festival, incoming)
+        if deadline and festival.submission_deadline != deadline:
+            festival.submission_deadline = deadline
+            changed = True
+        if changed:
+            changed_count += 1
+    db.commit()
+    add_flash(
+        request,
+        f"Cosplay2: загружено номинаций {len(incoming)}, обновлено карточек {changed_count}.",
+        "success",
+    )
+    return redirect("/festivals")
 
 
 @app.post("/festivals/cosplay2-source-fallback")

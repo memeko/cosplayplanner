@@ -18,6 +18,33 @@
   <a href="/my-calendar?{{ content_view_query }}" class="tab {% if active_calendar_view == 'content' %}active{% endif %}">Контент-план</a>
 </nav>
 
+<section class="box" id="calendar-subscriptions">
+  <div class="row-between">
+    <div>
+      <h2>Подписка в календарном приложении</h2>
+      <p class="muted">Добавьте ссылку как календарь по URL. Изменения в Planner будут подтягиваться автоматически.</p>
+    </div>
+    <form method="post" action="/my-calendar/subscriptions/regenerate" onsubmit="return confirm('Обновить ссылки? Старые подписки перестанут работать.');">
+      <button type="submit" class="btn">Перевыпустить ссылки</button>
+    </form>
+  </div>
+  <div class="grid one-col top-offset">
+    <label>Сводный календарь публикаций
+      <div class="actions-inline">
+        <input type="url" value="{{ calendar_subscription_urls.content }}" readonly data-subscription-url />
+        <button type="button" class="btn" data-copy-subscription>Копировать</button>
+      </div>
+    </label>
+    <label>Календарь событий
+      <div class="actions-inline">
+        <input type="url" value="{{ calendar_subscription_urls.events }}" readonly data-subscription-url />
+        <button type="button" class="btn" data-copy-subscription>Копировать</button>
+      </div>
+    </label>
+  </div>
+  <p class="meta">Ссылки секретные: любой, у кого есть ссылка, сможет читать календарь. Перевыпуск сразу отключает старые ссылки.</p>
+</section>
+
 {% if active_calendar_view == "my" %}
   <section class="box" id="personal-events">
     <h2>Добавить личное событие</h2>
@@ -1230,6 +1257,22 @@
 {% endif %}
 
 <script>
+  document.querySelectorAll("[data-copy-subscription]").forEach(function (button) {
+    button.addEventListener("click", async function () {
+      const input = button.parentElement.querySelector("[data-subscription-url]");
+      if (!input) return;
+      try {
+        await navigator.clipboard.writeText(input.value);
+      } catch (error) {
+        input.select();
+        document.execCommand("copy");
+      }
+      const originalLabel = button.textContent;
+      button.textContent = "Скопировано";
+      window.setTimeout(function () { button.textContent = originalLabel; }, 1500);
+    });
+  });
+
   (() => {
     const lab = document.querySelector('[data-content-lab]');
     if (!lab) return;

@@ -38,6 +38,7 @@ class User(Base):
     vk_screen_name = Column(String(255), nullable=True)
     yandex_user_id = Column(String(64), nullable=True, unique=True, index=True)
     avatar_path = Column(String(255), nullable=True)
+    calendar_subscription_token = Column(String(128), nullable=True, unique=True, index=True)
     password_hash = Column(String(255), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
