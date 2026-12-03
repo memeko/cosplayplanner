@@ -26,6 +26,66 @@
 </section>
 {% endif %}
 
+{% if can_force_refresh_cosplay2_nominations %}
+{% set parser_state = cosplay2_nomination_progress or {} %}
+{% set parser_stage = parser_state.get('stage', '') %}
+{% set parser_queue = parser_state.get('queue', []) %}
+{% set parser_index = parser_state.get('index', 0) | int %}
+<section class="box" id="cosplay2-nomination-parser">
+  <div class="row-between">
+    <div>
+      <h2>Парсер номинаций Cosplay2</h2>
+      <p class="muted">Только фестивали ближайших 2,5 месяцев. Обрабатывается одна карточка за загрузку страницы.</p>
+    </div>
+    {% if not parser_stage %}
+      <form method="post" action="/festivals/cosplay2-nominations/start">
+        <button type="submit" class="btn btn-accent">Запустить парсер номинаций</button>
+      </form>
+    {% else %}
+      <form method="post" action="/festivals/cosplay2-nominations/reset" onsubmit="return confirm('Остановить и сбросить проход?');">
+        <button type="submit" class="btn">Сбросить</button>
+      </form>
+    {% endif %}
+  </div>
+
+  {% if parser_stage in ['cosplay2', 'raf_import'] %}
+    {% set parser_total = parser_queue | length %}
+    {% set parser_percent = ((parser_index * 100 / parser_total) if parser_total else 100) | int %}
+    <div class="top-offset">
+      <progress value="{{ parser_index }}" max="{{ parser_total or 1 }}" style="width:100%"></progress>
+      <p class="meta">{{ parser_index }} из {{ parser_total }} · успешно {{ parser_state.get('success', 0) }} · ошибок {{ parser_state.get('failed', 0) }}</p>
+      {% if parser_index < parser_total %}
+        <p data-nomination-parser-status>
+          {{ 'Этап 1: Cosplay2' if parser_stage == 'cosplay2' else 'Этап 2: совпадения РАФ' }} —
+          {{ parser_queue[parser_index].get('name', 'Фестиваль') }} ({{ parser_percent }}%)
+        </p>
+      {% endif %}
+    </div>
+  {% elif parser_stage == 'raf_review' %}
+    {% set raf_matches = parser_state.get('raf_matches', []) %}
+    <h3 class="top-offset">Этап 2: найденные соответствия РАФ → Cosplay2</h3>
+    {% if raf_matches %}
+      <form method="post" action="/festivals/cosplay2-nominations/start-raf" class="grid one-col">
+        {% for match in raf_matches %}
+          <label class="inline-check">
+            <input type="checkbox" name="festival_id" value="{{ match.festival_id }}" checked />
+            {{ match.event_date or 'без даты' }} · {{ match.name }}{% if match.city %}, {{ match.city }}{% endif %}
+            → {{ match.source_name }}
+          </label>
+        {% endfor %}
+        <div class="actions-inline"><button type="submit" class="btn btn-accent">Загрузить номинации для выбранных</button></div>
+      </form>
+    {% else %}
+      <p class="muted">Надёжных соответствий для фестивалей РАФ в ближайшие 2,5 месяца не найдено.</p>
+      <form method="post" action="/festivals/cosplay2-nominations/reset"><button type="submit" class="btn">Завершить</button></form>
+    {% endif %}
+  {% elif parser_stage == 'done' %}
+    <p class="top-offset">Проход завершён: успешно {{ parser_state.get('success', 0) }}, ошибок {{ parser_state.get('failed', 0) }}.</p>
+    <form method="post" action="/festivals/cosplay2-nominations/reset"><button type="submit" class="btn btn-accent">Готово</button></form>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="box compact-box">
   <nav class="festival-tabs" aria-label="Вкладки фестивалей">
     <a href="/festivals" class="tab {% if festival_tab != 'my' %}active{% endif %}">Все фестивали</a>
@@ -650,6 +710,70 @@
 {% block scripts %}
 <script>
   (function () {
+    {% if can_force_refresh_cosplay2_nominations %}
+    const nominationParserState = {{ (cosplay2_nomination_progress or {}) | tojson }};
+    if (["cosplay2", "raf_import"].includes(nominationParserState.stage)) {
+      const queue = Array.isArray(nominationParserState.queue) ? nominationParserState.queue : [];
+      const index = Number(nominationParserState.index || 0);
+      const item = queue[index];
+      const statusNode = document.querySelector("[data-nomination-parser-status]");
+      if (item && item.source_url && item.festival_id) {
+        (async function () {
+          let success = false;
+          let errorText = "";
+          try {
+            const eventUrl = new URL(item.source_url);
+            if (eventUrl.protocol !== "https:" || (eventUrl.hostname !== "cosplay2.ru" && !eventUrl.hostname.endsWith(".cosplay2.ru"))) {
+              throw new Error("Некорректная ссылка Cosplay2");
+            }
+            if (statusNode) statusNode.textContent += " · получаю номинации…";
+            const sourceResponse = await fetch(`${eventUrl.origin}/api/events/get_newrequest_state`, {
+              headers: { "Accept": "application/json" },
+              cache: "no-store",
+            });
+            if (!sourceResponse.ok) throw new Error(`Cosplay2 ответил HTTP ${sourceResponse.status}`);
+            const sourcePayload = await sourceResponse.json();
+            const rows = Array.isArray(sourcePayload.state) ? sourcePayload.state : [];
+            const nominations = rows
+              .filter(function (row) { return row && typeof row.title === "string" && row.title.trim(); })
+              .map(function (row) { return { title: row.title.trim() }; });
+            const deadlines = rows.map(function (row) {
+              const unixSeconds = Number(row && row.time_requests_close_uts);
+              if (Number.isFinite(unixSeconds) && unixSeconds > 0) return unixSeconds * 1000;
+              const raw = String(row && row.time_requests_close || "").trim();
+              return raw ? Date.parse(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z") : NaN;
+            }).filter(Number.isFinite).sort(function (a, b) { return a - b; });
+            const now = Date.now();
+            const deadlineMs = deadlines.find(function (value) { return value >= now; }) || deadlines.at(-1);
+            const deadline = deadlineMs ? new Date(deadlineMs).toISOString().slice(0, 10) : "";
+            const saveBody = new URLSearchParams({
+              nominations_json: JSON.stringify(nominations),
+              source_url: item.source_url,
+              submission_deadline: deadline,
+            });
+            const saveResponse = await fetch(`/festivals/${item.festival_id}/refresh-cosplay2-nominations`, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+              body: saveBody.toString(),
+            });
+            const savePayload = await saveResponse.json();
+            if (!saveResponse.ok) throw new Error(savePayload.error || "Ошибка сохранения номинаций");
+            success = true;
+          } catch (error) {
+            errorText = error instanceof Error ? error.message : "Неизвестная ошибка";
+          }
+          const advanceBody = new URLSearchParams({ success: success ? "1" : "0", error: errorText });
+          await fetch("/festivals/cosplay2-nominations/advance", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: advanceBody.toString(),
+          });
+          window.location.replace("/festivals?nomination_parser=1");
+        })();
+      }
+    }
+    {% endif %}
+
     const fallbackBox = document.querySelector("[data-cosplay2-browser-fallback]");
     if (fallbackBox) {
       const status = fallbackBox.querySelector("[data-cosplay2-fallback-status]");

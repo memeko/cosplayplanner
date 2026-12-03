@@ -967,6 +967,7 @@ STUDIO_ARTICLE_IMPORT_LOOKBACK_DAYS = max(
 MASTER_IMPORT_SOURCE_LABEL = "cosplay_team"
 COSPLAY2_IMPORT_SOURCE_LABEL = "cos2"
 RAF_IMPORT_SOURCE_LABEL = "raf"
+COSPLAY2_NOMINATION_PROGRESS_GROUP = "cosplay2_nomination_parser_progress"
 STUDIO_ARTICLE_IMPORT_SOURCE_LABEL = "cosplay_studio"
 VKID_PUBLIC_INFO_URL = "https://id.vk.ru/oauth2/public_info"
 YANDEX_AUTHORIZE_URL = "https://oauth.yandex.ru/authorize"
@@ -38654,6 +38655,81 @@ def festival_cosplay2_source_url(festival: Festival) -> str | None:
     return None
 
 
+def get_cosplay2_nomination_progress(db: Session, user_id: int) -> dict[str, Any]:
+    raw_value = get_user_option_value(db, user_id, COSPLAY2_NOMINATION_PROGRESS_GROUP)
+    if not raw_value:
+        return {}
+    try:
+        value = json.loads(raw_value)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def save_cosplay2_nomination_progress(db: Session, user_id: int, state: dict[str, Any] | None) -> None:
+    set_user_option_value(
+        db,
+        user_id,
+        COSPLAY2_NOMINATION_PROGRESS_GROUP,
+        json.dumps(state, ensure_ascii=False) if state else "",
+    )
+
+
+def build_raf_cosplay2_nomination_matches(db: Session, user: User) -> list[dict[str, Any]]:
+    window_start = date.today()
+    window_end = window_start + timedelta(days=77)
+    cosplay2_rows = db.execute(
+        select(Festival).where(
+            Festival.user_id == user.id,
+            Festival.import_source == COSPLAY2_IMPORT_SOURCE_LABEL,
+            Festival.event_date >= window_start,
+            Festival.event_date <= window_end,
+        )
+    ).scalars().all()
+    raf_rows = db.execute(
+        select(Festival).where(
+            Festival.user_id == user.id,
+            Festival.import_source == RAF_IMPORT_SOURCE_LABEL,
+            Festival.event_date >= window_start,
+            Festival.event_date <= window_end,
+        )
+    ).scalars().all()
+    matches: list[dict[str, Any]] = []
+    for festival in raf_rows:
+        best: Festival | None = None
+        best_score = 0
+        for candidate in cosplay2_rows:
+            source_url = festival_cosplay2_source_url(candidate)
+            if not source_url:
+                continue
+            if festival.event_date and candidate.event_date and festival.event_date != candidate.event_date:
+                continue
+            name_score = festival_multiscript_search_score(festival.name, candidate.name)
+            if name_score < 560:
+                continue
+            score = name_score
+            if festival.event_date and candidate.event_date == festival.event_date:
+                score += 180
+            if festival.city and candidate.city and city_matches(festival.city, candidate.city):
+                score += 100
+            if score > best_score:
+                best, best_score = candidate, score
+        if not best or best_score < 680:
+            continue
+        matches.append(
+            {
+                "festival_id": int(festival.id),
+                "name": festival.name or "Без названия",
+                "city": festival.city or "",
+                "event_date": festival.event_date.isoformat() if festival.event_date else "",
+                "source_name": best.name or "Cosplay2",
+                "source_url": festival_cosplay2_source_url(best) or "",
+                "score": best_score,
+            }
+        )
+    return sorted(matches, key=lambda item: (item.get("event_date") or "", str(item.get("name") or "").casefold()))
+
+
 def cosplay2_source_matches_festival(
     db: Session,
     festival: Festival,
@@ -39357,6 +39433,7 @@ def festivals_list(request: Request, db: Session = Depends(get_db)):
 
     festival_cosplay2_api_urls_by_id: dict[int, str] = {}
     festival_raf_import_ids: set[int] = set()
+    cosplay2_nomination_progress = get_cosplay2_nomination_progress(db, user.id) if is_primary_admin_user(user) else {}
     if is_primary_admin_user(user):
         cosplay2_candidates_by_api: dict[str, tuple[str, str | None, date | None]] = {}
         for candidate_name, candidate_city, candidate_date, candidate_url, candidate_external_id in db.execute(
@@ -39456,6 +39533,7 @@ def festivals_list(request: Request, db: Session = Depends(get_db)):
         can_import_cosplay2=user_is_special(user),
         cosplay2_browser_fallback=to_bool(request.query_params.get("cosplay2_browser_fallback", "")),
         can_force_refresh_cosplay2_nominations=is_primary_admin_user(user),
+        cosplay2_nomination_progress=cosplay2_nomination_progress,
         festival_cosplay2_api_urls_by_id=festival_cosplay2_api_urls_by_id,
         festival_raf_import_ids=festival_raf_import_ids,
         can_import_raf=user_is_special(user) and VK_IMPORT_ENABLED,
@@ -41893,6 +41971,92 @@ async def festivals_import_cosplay2_browser(request: Request, db: Session = Depe
         return JSONResponse({"error": str(exc)[:240]}, status_code=400)
     add_cosplay2_import_result_flash(request, result, browser_fallback=True)
     return JSONResponse({"ok": True, **result})
+
+
+@app.post("/festivals/cosplay2-nominations/start")
+def cosplay2_nominations_start(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not is_primary_admin_user(user):
+        return redirect("/festivals")
+    window_start = date.today()
+    window_end = window_start + timedelta(days=77)
+    festivals = db.execute(
+        select(Festival)
+        .where(
+            Festival.user_id == user.id,
+            Festival.import_source == COSPLAY2_IMPORT_SOURCE_LABEL,
+            Festival.event_date >= window_start,
+            Festival.event_date <= window_end,
+        )
+        .order_by(Festival.event_date.is_(None), Festival.event_date, Festival.name)
+    ).scalars().all()
+    queue = [
+        {
+            "festival_id": int(item.id),
+            "name": item.name or "Без названия",
+            "source_url": festival_cosplay2_source_url(item) or "",
+        }
+        for item in festivals
+        if festival_cosplay2_source_url(item)
+    ]
+    state = {"stage": "cosplay2", "index": 0, "queue": queue, "success": 0, "failed": 0, "errors": []}
+    if not queue:
+        state = {"stage": "raf_review", "index": 0, "queue": [], "success": 0, "failed": 0, "errors": [], "raf_matches": build_raf_cosplay2_nomination_matches(db, user)}
+    save_cosplay2_nomination_progress(db, user.id, state)
+    db.commit()
+    return redirect("/festivals?nomination_parser=1")
+
+
+@app.post("/festivals/cosplay2-nominations/advance")
+async def cosplay2_nominations_advance(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not is_primary_admin_user(user):
+        return JSONResponse({"error": "Недостаточно прав."}, status_code=403)
+    form = await request.form()
+    state = get_cosplay2_nomination_progress(db, user.id)
+    if state.get("stage") not in {"cosplay2", "raf_import"}:
+        return JSONResponse({"error": "Очередь не запущена."}, status_code=409)
+    success = to_bool(form.get("success", ""))
+    state["success" if success else "failed"] = int(state.get("success" if success else "failed") or 0) + 1
+    if not success:
+        errors = as_list(state.get("errors"))
+        errors.append(str(form.get("error") or "Ошибка загрузки")[:240])
+        state["errors"] = errors[-20:]
+    state["index"] = int(state.get("index") or 0) + 1
+    queue = as_list(state.get("queue"))
+    if int(state["index"]) >= len(queue):
+        if state.get("stage") == "cosplay2":
+            state["stage"] = "raf_review"
+            state["raf_matches"] = build_raf_cosplay2_nomination_matches(db, user)
+        else:
+            state["stage"] = "done"
+    save_cosplay2_nomination_progress(db, user.id, state)
+    db.commit()
+    return JSONResponse({"ok": True, "stage": state.get("stage"), "index": state.get("index")})
+
+
+@app.post("/festivals/cosplay2-nominations/start-raf")
+async def cosplay2_nominations_start_raf(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not is_primary_admin_user(user):
+        return redirect("/festivals")
+    form = await request.form()
+    selected_ids = {int(value) for value in form.getlist("festival_id") if str(value).isdigit()}
+    state = get_cosplay2_nomination_progress(db, user.id)
+    queue = [item for item in as_list(state.get("raf_matches")) if isinstance(item, dict) and int(item.get("festival_id") or 0) in selected_ids]
+    state.update({"stage": "raf_import" if queue else "done", "index": 0, "queue": queue})
+    save_cosplay2_nomination_progress(db, user.id, state)
+    db.commit()
+    return redirect("/festivals?nomination_parser=1")
+
+
+@app.post("/festivals/cosplay2-nominations/reset")
+def cosplay2_nominations_reset(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if is_primary_admin_user(user):
+        save_cosplay2_nomination_progress(db, user.id, None)
+        db.commit()
+    return redirect("/festivals")
 
 
 @app.post("/festivals/{festival_id}/refresh-cosplay2-nominations")
