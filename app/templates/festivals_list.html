@@ -19,6 +19,13 @@
   </div>
 </section>
 
+{% if cosplay2_browser_fallback %}
+<section class="box compact-box" id="cosplay2-browser-fallback" data-cosplay2-browser-fallback>
+  <p><strong>Резервный импорт Cosplay2</strong></p>
+  <p class="muted" data-cosplay2-fallback-status>Получаю каталог через ваш браузер…</p>
+</section>
+{% endif %}
+
 <section class="box compact-box">
   <nav class="festival-tabs" aria-label="Вкладки фестивалей">
     <a href="/festivals" class="tab {% if festival_tab != 'my' %}active{% endif %}">Все фестивали</a>
@@ -643,6 +650,33 @@
 {% block scripts %}
 <script>
   (function () {
+    const fallbackBox = document.querySelector("[data-cosplay2-browser-fallback]");
+    if (fallbackBox) {
+      const status = fallbackBox.querySelector("[data-cosplay2-fallback-status]");
+      (async function () {
+        try {
+          const sourceResponse = await fetch("https://cosplay2.ru/", {
+            headers: { "Accept": "text/html" },
+            cache: "no-store",
+          });
+          if (!sourceResponse.ok) throw new Error(`Cosplay2 ответил HTTP ${sourceResponse.status}`);
+          const catalogHtml = await sourceResponse.text();
+          if (status) status.textContent = "Каталог получен. Добавляю фестивали…";
+          const importResponse = await fetch("/festivals/import-cosplay2-browser", {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=UTF-8" },
+            body: catalogHtml,
+          });
+          const payload = await importResponse.json();
+          if (!importResponse.ok) throw new Error(payload.error || "Не удалось импортировать каталог");
+          if (status) status.textContent = `Готово: найдено ${Number(payload.events || 0)}, добавлено ${Number(payload.imported || 0)}, обновлено ${Number(payload.updated || 0)}.`;
+          window.setTimeout(function () { window.location.assign("/festivals"); }, 900);
+        } catch (error) {
+          if (status) status.textContent = `Резервный импорт не выполнен: ${error instanceof Error ? error.message : "неизвестная ошибка"}`;
+        }
+      })();
+    }
+
     let cosplay2EventsPromise = null;
 
     function normalizeFestivalValue(value) {

@@ -38293,13 +38293,17 @@ def fetch_raf_page_html(page_url: str) -> tuple[str, str]:
 def fetch_raf_events_from_vk() -> list[dict[str, Any]]:
     all_events: list[dict[str, Any]] = []
     page_errors: list[str] = []
-    for page_url in RAF_PAGE_URLS:
-        try:
-            resolved_title, html_value = fetch_raf_page_html(page_url)
-        except RuntimeError as exc:
-            page_errors.append(str(exc))
-            continue
-        all_events.extend(parse_raf_events_from_page_html(html_value, resolved_title))
+    # VK pages are independent; fetching them sequentially can exceed the
+    # reverse proxy request timeout when VK responds slowly.
+    with ThreadPoolExecutor(max_workers=min(3, len(RAF_PAGE_URLS))) as executor:
+        futures = [executor.submit(fetch_raf_page_html, page_url) for page_url in RAF_PAGE_URLS]
+        for future in as_completed(futures):
+            try:
+                resolved_title, html_value = future.result()
+            except RuntimeError as exc:
+                page_errors.append(str(exc))
+                continue
+            all_events.extend(parse_raf_events_from_page_html(html_value, resolved_title))
 
     if not all_events and page_errors:
         raise RuntimeError(page_errors[0])
@@ -38386,14 +38390,15 @@ def import_raf_events_for_user(db: Session, user: User, events: list[dict[str, A
             existing_external_ids.add(external_id)
         imported_count += 1
         imported_names.append(event_name)
-        notify_admin_about_similar_festival_names(
-            db,
-            name=event_name,
-            city=str(event.get("city") or "").strip() or None,
-            event_date=event_date,
-            import_source=RAF_IMPORT_SOURCE_LABEL,
-            import_external_id=external_id or None,
-        )
+        if is_primary_admin_user(user):
+            notify_admin_about_similar_festival_names(
+                db,
+                name=event_name,
+                city=str(event.get("city") or "").strip() or None,
+                event_date=event_date,
+                import_source=RAF_IMPORT_SOURCE_LABEL,
+                import_external_id=external_id or None,
+            )
 
     if imported_names:
         remember_options(db, user.id, "festival", imported_names)
@@ -38530,14 +38535,15 @@ def import_cosplay2_events_for_user(db: Session, user: User, parsed_events: list
         existing_rows.append(festival)
         imported += 1
         imported_names.append(event.name)
-        notify_admin_about_similar_festival_names(
-            db,
-            name=event.name,
-            city=event.city,
-            event_date=event.event_date,
-            import_source=COSPLAY2_IMPORT_SOURCE_LABEL,
-            import_external_id=normalized_url,
-        )
+        if is_primary_admin_user(user):
+            notify_admin_about_similar_festival_names(
+                db,
+                name=event.name,
+                city=event.city,
+                event_date=event.event_date,
+                import_source=COSPLAY2_IMPORT_SOURCE_LABEL,
+                import_external_id=normalized_url,
+            )
 
     if imported_names:
         remember_options(db, user.id, "festival", imported_names)
@@ -39448,6 +39454,7 @@ def festivals_list(request: Request, db: Session = Depends(get_db)):
         approved_announcement_total=approved_announcement_total,
         can_manage_festival_globally=can_manage_festival_globally(user),
         can_import_cosplay2=user_is_special(user),
+        cosplay2_browser_fallback=to_bool(request.query_params.get("cosplay2_browser_fallback", "")),
         can_force_refresh_cosplay2_nominations=is_primary_admin_user(user),
         festival_cosplay2_api_urls_by_id=festival_cosplay2_api_urls_by_id,
         festival_raf_import_ids=festival_raf_import_ids,
@@ -41784,34 +41791,10 @@ async def festivals_delete_all(festival_id: int, request: Request, db: Session =
     return redirect(next_url)
 
 
-@app.post("/festivals/import-cosplay2")
-def festivals_import_cosplay2(request: Request, db: Session = Depends(get_db)):
-    user = current_user(request, db)
-    if not user:
-        return redirect("/login")
-    if not user_is_special(user):
-        add_flash(request, "Импорт с cosplay2.ru доступен только @brfox_cosplay.", "error")
-        return redirect("/festivals")
-
-    try:
-        catalog_html = Cosplay2Client(timeout=20).get_festival_catalog_html()
-    except (requests.RequestException, RuntimeError, ValueError) as exc:
-        error_text = re.sub(r"\s+", " ", str(exc)).strip()[:240]
-        add_flash(
-            request,
-            "Не удалось получить данные с cosplay2.ru" + (f": {error_text}" if error_text else "."),
-            "error",
-        )
-        return redirect("/festivals")
-
+def import_cosplay2_catalog_for_all_users(db: Session, catalog_html: str) -> dict[str, Any]:
     parsed_events = parse_events_from_homepage(catalog_html)
-
     if not parsed_events:
-        add_flash(request, "На cosplay2.ru не удалось найти структурированные данные фестивалей.", "error")
-        return redirect("/festivals")
-
-    nomination_pages_loaded, nomination_pages_failed = load_cosplay2_event_nominations(parsed_events)
-
+        raise ValueError("На cosplay2.ru не найдены структурированные данные фестивалей.")
     imported = 0
     updated = 0
     conflict_count = 0
@@ -41827,43 +41810,89 @@ def festivals_import_cosplay2(request: Request, db: Session = Depends(get_db)):
             for name in as_list(result.get("conflict_names"))
             if str(name).strip()
         )
+    db.commit()
+    return {
+        "events": len(parsed_events),
+        "imported": imported,
+        "updated": updated,
+        "conflicts": conflict_count,
+        "conflict_names": sorted(conflict_names, key=lambda value: value.casefold()),
+    }
 
+
+def add_cosplay2_import_result_flash(request: Request, result: dict[str, Any], *, browser_fallback: bool = False) -> None:
+    imported = int(result.get("imported") or 0)
+    updated = int(result.get("updated") or 0)
+    conflict_count = int(result.get("conflicts") or 0)
+    conflict_preview = ", ".join(as_list(result.get("conflict_names"))[:5])
+    conflict_text = (
+        f" Конфликтов (дублей): {conflict_count}."
+        + (f" Примеры: {conflict_preview}." if conflict_preview else "")
+        if conflict_count
+        else ""
+    )
+    source_label = " через браузерный резерв" if browser_fallback else ""
     if imported or updated:
-        db.commit()
-        conflict_preview = ", ".join(sorted(conflict_names, key=lambda value: value.casefold())[:5])
-        conflict_text = (
-            f" Конфликтов (дублей): {conflict_count}."
-            + (f" Примеры: {conflict_preview}." if conflict_preview else "")
-            if conflict_count
-            else ""
-        )
         add_flash(
             request,
             (
-                f"Импорт с cosplay2.ru для всех пользователей завершён: "
-                f"новых карточек {imported}, обновлено {updated}. "
-                f"Категории получены для {nomination_pages_loaded} фестивалей"
-                + (f", недоступны для {nomination_pages_failed}" if nomination_pages_failed else "")
-                + f".{conflict_text}"
+                f"Импорт с cosplay2.ru{source_label} завершён: найдено {int(result.get('events') or 0)}, "
+                f"новых карточек {imported}, обновлено {updated}.{conflict_text} "
+                "Номинации можно обновить из нужной карточки фестиваля."
             ),
             "success",
         )
+    elif conflict_count:
+        add_flash(request, f"Новых фестивалей не найдено.{conflict_text}", "info")
     else:
-        conflict_preview = ", ".join(sorted(conflict_names, key=lambda value: value.casefold())[:5])
-        if conflict_count:
-            add_flash(
-                request,
-                (
-                    "Новых или обновляемых фестивалей для всех пользователей не найдено. "
-                    f"Конфликтов (дублей): {conflict_count}."
-                    + (f" Примеры: {conflict_preview}." if conflict_preview else "")
-                ),
-                "info",
-            )
-        else:
-            add_flash(request, "Новых или обновляемых фестивалей для всех пользователей не найдено.", "info")
+        add_flash(request, "Новых или обновляемых фестивалей не найдено.", "info")
 
+
+@app.post("/festivals/import-cosplay2")
+def festivals_import_cosplay2(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    if not user_is_special(user):
+        add_flash(request, "Импорт с cosplay2.ru доступен только @brfox_cosplay.", "error")
+        return redirect("/festivals")
+
+    try:
+        catalog_html = Cosplay2Client(timeout=20).get_festival_catalog_html()
+        result = import_cosplay2_catalog_for_all_users(db, catalog_html)
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        db.rollback()
+        error_text = re.sub(r"\s+", " ", str(exc)).strip()[:240]
+        add_flash(
+            request,
+            "Серверный импорт Cosplay2 недоступен, запускаю резерв через браузер"
+            + (f": {error_text}" if error_text else "."),
+            "info",
+        )
+        return redirect("/festivals?cosplay2_browser_fallback=1")
+
+    add_cosplay2_import_result_flash(request, result)
     return redirect("/festivals")
+
+
+@app.post("/festivals/import-cosplay2-browser")
+async def festivals_import_cosplay2_browser(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"error": "Требуется авторизация."}, status_code=401)
+    if not user_is_special(user):
+        return JSONResponse({"error": "Недостаточно прав."}, status_code=403)
+    raw_body = await request.body()
+    if not raw_body or len(raw_body) > 2_000_000:
+        return JSONResponse({"error": "Каталог Cosplay2 пуст или слишком велик."}, status_code=400)
+    try:
+        catalog_html = raw_body.decode("utf-8")
+        result = import_cosplay2_catalog_for_all_users(db, catalog_html)
+    except (UnicodeDecodeError, ValueError, SQLAlchemyError) as exc:
+        db.rollback()
+        return JSONResponse({"error": str(exc)[:240]}, status_code=400)
+    add_cosplay2_import_result_flash(request, result, browser_fallback=True)
+    return JSONResponse({"ok": True, **result})
 
 
 @app.post("/festivals/{festival_id}/refresh-cosplay2-nominations")
