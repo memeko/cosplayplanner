@@ -9313,6 +9313,8 @@ def is_external_bot_eligible_notification(message: str | None) -> bool:
     if not text_value:
         return False
     lower = text_value.casefold()
+    if lower.startswith("🎭 cosplay2:"):
+        return True
     if is_pigeon_message(text_value):
         return True
     if is_shared_card_notification_message(text_value):
