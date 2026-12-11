@@ -174,7 +174,6 @@
       <span>Место осуществления деятельности: г. Москва.</span>
       {% if legal_owner_inn %}<span>ИНН: {{ legal_owner_inn }}</span>{% endif %}
       <a href="mailto:{{ legal_owner_email }}">{{ legal_owner_email }}</a>
-      {% if legal_owner_phone %}<a href="tel:{{ legal_owner_phone|replace(' ', '') }}">{{ legal_owner_phone }}</a>{% endif %}
       {% if not legal_details_complete %}<span class="legal-config-warning">До публикации укажите полное имя владельца в настройках сервера.</span>{% endif %}
     </div>
     <nav class="legal-links" aria-label="Юридическая информация">

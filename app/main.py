@@ -19208,9 +19208,15 @@ def card_options(
     related_cards_user_id: int | None = None,
 ) -> dict[str, Any]:
     festival_rows = db.execute(
-        select(Festival.name, Festival.city).where(Festival.user_id == user.id).order_by(Festival.city, Festival.name)
+        select(Festival.name, Festival.city, Festival.is_going)
+        .where(Festival.user_id == user.id)
+        .order_by(Festival.city, Festival.name)
     ).all()
-    festival_items = [{"name": row[0], "city": row[1] or ""} for row in festival_rows if row[0]]
+    festival_items = [
+        {"name": row[0], "city": row[1] or "", "is_going": bool(row[2])}
+        for row in festival_rows
+        if row[0]
+    ]
     festival_names = [row["name"] for row in festival_items]
 
     _, _, alias_options = build_user_alias_lookup(db)
@@ -29603,6 +29609,17 @@ def rehearsals_list(request: Request, db: Session = Depends(get_db)):
         if entry.status in REHEARSAL_ACTIVE_STATUS_SET:
             rehearsal_dates_count_by_card[entry.rehearsal_card_id] += 1
 
+    today = datetime.now(SITE_TIMEZONE).date()
+    active_entries = [entry for entry in entries if entry.status in REHEARSAL_ACTIVE_STATUS_SET]
+    upcoming_entries = [entry for entry in active_entries if entry.entry_date and entry.entry_date >= today]
+    next_rehearsal = min(upcoming_entries, key=lambda entry: (entry.entry_date, entry.entry_time or ""), default=None)
+    rehearsal_overview = {
+        "cards_count": len(rehearsal_cards),
+        "active_dates_count": len(active_entries),
+        "next_date": next_rehearsal.entry_date if next_rehearsal else None,
+        "next_time": next_rehearsal.entry_time if next_rehearsal else None,
+    }
+
     proposer_ids = {entry.proposed_by_user_id for entry in entries if entry.proposed_by_user_id}
     proposers_by_id: dict[int, User] = {}
     if proposer_ids:
@@ -29618,6 +29635,7 @@ def rehearsals_list(request: Request, db: Session = Depends(get_db)):
         rehearsal_cards=rehearsal_cards,
         entries_by_card=entries_by_card,
         rehearsal_dates_count_by_card=rehearsal_dates_count_by_card,
+        rehearsal_overview=rehearsal_overview,
         proposers_by_id=proposers_by_id,
         rehearsal_status_labels={
             REHEARSAL_STATUS_PROPOSED: rehearsal_status_label(REHEARSAL_STATUS_PROPOSED),

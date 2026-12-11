@@ -8,6 +8,29 @@
   </div>
 </section>
 
+<nav class="calendar-tabs" aria-label="Разделы репетиций">
+  <a class="tab active" href="/rehearsals" aria-current="page">Обзор</a>
+  <a class="tab" href="/rehearsals/stats">Статистика</a>
+</nav>
+
+<section class="rehearsal-overview-grid" aria-label="Обзор репетиций">
+  <article class="card rehearsal-overview-card">
+    <span class="meta">Карточки</span>
+    <strong>{{ rehearsal_overview.cards_count }}</strong>
+    <span class="muted">проектов с планом репетиций</span>
+  </article>
+  <article class="card rehearsal-overview-card">
+    <span class="meta">Активные даты</span>
+    <strong>{{ rehearsal_overview.active_dates_count }}</strong>
+    <span class="muted">принято или ожидает решения</span>
+  </article>
+  <article class="card rehearsal-overview-card">
+    <span class="meta">Ближайшая репетиция</span>
+    <strong>{{ rehearsal_overview.next_date.strftime('%d-%m-%Y') if rehearsal_overview.next_date else '—' }}</strong>
+    <span class="muted">{{ rehearsal_overview.next_time or ('пока не запланирована' if not rehearsal_overview.next_date else 'время не указано') }}</span>
+  </article>
+</section>
+
 <section class="box">
   <h2>Новая карточка репетиций</h2>
   <form method="post" action="/rehearsals/new" class="actions-inline wrap-start">

@@ -41,6 +41,13 @@
   .project-character-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.5rem; align-items: end; margin-bottom: 0.5rem; }
   .project-character-row button { height: 38px; }
   .festival-options { margin-top: 0.5rem; }
+  .festival-picker-controls { align-items: end; }
+  .festival-picker-details { margin-top: .65rem; border: 1px solid rgba(184, 200, 255, .72); border-radius: 16px; background: rgba(248, 251, 255, .56); }
+  .festival-picker-details summary { padding: .75rem .9rem; color: var(--text); font-weight: 700; cursor: pointer; }
+  .festival-picker-details[open] summary { border-bottom: 1px solid rgba(184, 200, 255, .54); }
+  .festival-picker-details .chips-wrap { padding: .8rem; }
+  .festival-picker-empty { padding: 0 .9rem .9rem; }
+  html[data-theme="dark"] .festival-picker-details { border-color: rgba(184, 200, 255, .24); background: rgba(94, 91, 255, .1); }
   .self-sew-table-wrap { overflow-x: auto; margin: 0.4rem 0 0.7rem; }
   .self-sew-table { width: 100%; border-collapse: collapse; min-width: 880px; }
   .self-sew-table th,
@@ -178,6 +185,17 @@
   .defile-ai-panel { margin-top: 1rem; padding: 16px; border: 1px solid rgba(108,99,255,.18); border-radius: 20px; background: linear-gradient(180deg, rgba(255,255,255,.96), rgba(234,242,255,.88)); box-shadow: 0 12px 40px rgba(80,100,180,.1); }
   .defile-ai-panel h4 { margin: 0 0 .35rem; }
   .defile-ai-status { min-height: 1.4em; margin-top: .6rem; }
+  html[data-theme="dark"] .defile-modal { background: #211f29; color: var(--text); color-scheme: dark; }
+  html[data-theme="dark"] .defile-modal-card { background: linear-gradient(180deg, #2d2a35, #211f29); color: var(--text); }
+  html[data-theme="dark"] .defile-table th,
+  html[data-theme="dark"] .defile-table td { border-color: rgba(184, 200, 255, .18); }
+  html[data-theme="dark"] .defile-table input,
+  html[data-theme="dark"] .defile-table textarea,
+  html[data-theme="dark"] .defile-modal-card input { border-color: rgba(184, 200, 255, .25); background: rgba(20, 19, 26, .72); color: #f5f1ff; }
+  html[data-theme="dark"] .defile-modal-card input::placeholder,
+  html[data-theme="dark"] .defile-modal-card textarea::placeholder { color: #aaa2b6; }
+  html[data-theme="dark"] .defile-guide { border-color: rgba(183, 160, 255, .28); background: rgba(94, 91, 255, .1); }
+  html[data-theme="dark"] .defile-ai-panel { border-color: rgba(183, 160, 255, .3); background: linear-gradient(180deg, rgba(55, 50, 67, .96), rgba(42, 39, 52, .94)); box-shadow: 0 12px 40px rgba(0, 0, 0, .24); }
   @media (max-width: 760px) { .defile-guides { grid-template-columns: 1fr; } }
   @media (max-width: 900px) {
     .project-character-row { grid-template-columns: 1fr; }
@@ -910,32 +928,35 @@
 
       <label>Планируемый фестиваль</label>
       <div class="festival-options">
-        <div class="grid two-col">
+        <div class="grid two-col festival-picker-controls">
           <label>
-            Фильтр по городу
-            <input type="text" id="festival_city_filter" placeholder="Например, Москва" list="festival-city-options" />
-            <datalist id="festival-city-options">
-              {% for item in festival_items %}
-                {% if item.city %}<option value="{{ item.city }}"></option>{% endif %}
-              {% endfor %}
-            </datalist>
+            Поиск по названию или городу
+            <input type="search" id="festival_search_filter" placeholder="Например, Epic Con или Москва" autocomplete="off" />
+          </label>
+          <label class="inline-check">
+            <input type="checkbox" id="festival_going_filter" />
+            Показать только «Я иду»
           </label>
         </div>
 
-        <div class="chips-wrap" id="festival-chips-db">
+        <details class="festival-picker-details" id="festival-picker-details">
+          <summary>Выбрать из списка <span class="muted" id="festival-visible-count"></span></summary>
+          <div class="chips-wrap" id="festival-chips-db">
           {% for item in festival_items %}
-          <label class="chip-check festival-chip" data-city="{{ item.city|lower }}" data-name="{{ item.name|lower }}">
+          <label class="chip-check festival-chip" data-city="{{ item.city|lower }}" data-name="{{ item.name|lower }}" data-going="{{ '1' if item.is_going else '0' }}">
             <input type="checkbox" name="planned_festivals" value="{{ item.name }}" {% if item.name in form.planned_festivals_json %}checked{% endif %} />
             {{ item.name }}{% if item.city %} ({{ item.city }}){% endif %}
           </label>
           {% endfor %}
           {% for value in festival_custom_options %}
-          <label class="chip-check festival-chip" data-city="" data-name="{{ value|lower }}">
+          <label class="chip-check festival-chip" data-city="" data-name="{{ value|lower }}" data-going="0">
             <input type="checkbox" name="planned_festivals" value="{{ value }}" {% if value in form.planned_festivals_json %}checked{% endif %} />
             {{ value }}
           </label>
           {% endfor %}
-        </div>
+          </div>
+          <p class="muted festival-picker-empty" id="festival-picker-empty" hidden>Подходящих фестивалей не найдено.</p>
+        </details>
       </div>
       <label>
         Добавить фестивали (через запятую)
@@ -1551,16 +1572,23 @@
     }
   };
 
-  const applyFestivalCityFilter = () => {
-    const filter = (document.getElementById("festival_city_filter")?.value || "").trim();
+  const applyFestivalFilter = () => {
+    const filter = (document.getElementById("festival_search_filter")?.value || "").trim().toLocaleLowerCase("ru-RU");
+    const goingOnly = !!document.getElementById("festival_going_filter")?.checked;
+    let visibleCount = 0;
     document.querySelectorAll(".festival-chip").forEach((chip) => {
-      if (!filter) {
-        chip.style.display = "";
-        return;
-      }
       const city = chip.dataset.city || "";
-      chip.style.display = cityMatches(city, filter) ? "" : "none";
+      const name = chip.dataset.name || "";
+      const matchesText = !filter || city.includes(filter) || name.includes(filter);
+      const matchesGoing = !goingOnly || chip.dataset.going === "1";
+      const visible = matchesText && matchesGoing;
+      chip.style.display = visible ? "" : "none";
+      if (visible) visibleCount += 1;
     });
+    const count = document.getElementById("festival-visible-count");
+    if (count) count.textContent = `(${visibleCount})`;
+    const empty = document.getElementById("festival-picker-empty");
+    if (empty) empty.hidden = visibleCount > 0;
   };
 
   const getPriceFieldUnknown = (input) => {
@@ -2316,10 +2344,17 @@
     });
   });
 
-  const cityFilterInput = document.getElementById("festival_city_filter");
-  if (cityFilterInput) {
-    cityFilterInput.addEventListener("input", applyFestivalCityFilter);
-  }
+  const festivalSearchInput = document.getElementById("festival_search_filter");
+  const festivalGoingInput = document.getElementById("festival_going_filter");
+  if (festivalSearchInput) festivalSearchInput.addEventListener("input", () => {
+    applyFestivalFilter();
+    if (festivalSearchInput.value.trim()) document.getElementById("festival-picker-details")?.setAttribute("open", "");
+  });
+  if (festivalGoingInput) festivalGoingInput.addEventListener("change", () => {
+    applyFestivalFilter();
+    if (festivalGoingInput.checked) document.getElementById("festival-picker-details")?.setAttribute("open", "");
+  });
+  applyFestivalFilter();
 
   const referencesInput = document.getElementById("references_input");
   if (referencesInput) {
