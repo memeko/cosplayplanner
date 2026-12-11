@@ -241,11 +241,11 @@
 <section class="box" id="cosplay2-notifications">
   <h2>Уведомления Cosplay2</h2>
   <p class="muted top-offset">
-    Выберите, какие изменения заявок Cosplay2 должен присылать в привязанные Telegram и VK.
+    Подключите аккаунт Cosplay2, чтобы получать изменения заявок в привязанные Telegram и VK.
     Первый запуск только запоминает уже существующие заявки.
   </p>
   <div class="profile-chatbot-banner top-offset">
-    {% if cosplay2_status_mode != 'off' and cosplay2_profile_name %}
+    {% if cosplay2_status_mode == 'private' and cosplay2_profile_name %}
       <p class="meta"><strong>✓ Профиль Cosplay2 подключён</strong></p>
       <p class="top-offset">
         <strong>{{ cosplay2_profile_name }}</strong>
@@ -254,63 +254,48 @@
         {% endif %}
       </p>
       <p class="muted small-note">
-        Режим: {{ 'только уведомления о принятии' if cosplay2_status_mode == 'public' else 'уведомления обо всех статусах' }}.
+        Режим: уведомления обо всех статусах.
       </p>
     {% else %}
       <p class="meta"><strong>Профиль Cosplay2 не подключён</strong></p>
-      <p class="muted small-note">Выберите режим ниже и сохраните настройки.</p>
+      <p class="muted small-note">Включите уведомления, введите данные аккаунта и сохраните настройки.</p>
     {% endif %}
   </div>
   <form method="post" action="/profile/cosplay2" class="grid one-col top-offset" autocomplete="off">
     <label>
       Режим уведомлений
       <select name="cosplay2_status_mode" id="cosplay2-status-mode">
-        <option value="off" {% if cosplay2_status_mode == 'off' %}selected{% endif %}>Выключены</option>
-        <option value="public" {% if cosplay2_status_mode == 'public' %}selected{% endif %}>Только принятие — без авторизации</option>
+        <option value="off" {% if cosplay2_status_mode != 'private' %}selected{% endif %}>Выключены</option>
         <option value="private" {% if cosplay2_status_mode == 'private' %}selected{% endif %}>Все статусы — с авторизацией</option>
       </select>
     </label>
 
-    <div id="cosplay2-public-settings" class="grid one-col" {% if cosplay2_status_mode != 'public' %}style="display: none;"{% endif %}>
-      <label>
-        Код или ссылка на профиль Cosplay2
-        <input
-          type="text"
-          name="cosplay2_public_profile"
-          value="{{ cosplay2_public_profile or '' }}"
-          placeholder="33788 или https://cosplay2.ru/users/33788"
-          maxlength="500"
-        />
-      </label>
-      <p class="muted small-note">
-        Авторизация не нужна. Planner увидит только появление принятой заявки — остальные статусы публичный профиль не раскрывает.
-      </p>
-    </div>
-
-    <div id="cosplay2-private-settings" class="grid two-col" {% if cosplay2_status_mode != 'private' %}style="display: none;"{% endif %}>
+    <div id="cosplay2-private-settings" class="grid one-col" {% if cosplay2_status_mode != 'private' %}style="display: none;"{% endif %}>
       {% if cosplay2_has_private_credentials %}
         <p class="meta">✓ Логин и пароль сохранены в зашифрованном виде.</p>
       {% endif %}
-      <label>
-        Логин Cosplay2
-        <input
-          type="text"
-          name="cosplay2_username"
-          value=""
-          placeholder="{{ 'Сохранён — оставьте пустым без изменений' if cosplay2_has_private_credentials else 'Email или мобильный' }}"
-          autocomplete="off"
-        />
-      </label>
-      <label>
-        Пароль Cosplay2
-        <input
-          type="password"
-          name="cosplay2_password"
-          value=""
-          placeholder="{{ 'Сохранён — оставьте пустым без изменений' if cosplay2_has_private_credentials else 'Пароль' }}"
-          autocomplete="new-password"
-        />
-      </label>
+      <div class="grid two-col">
+        <label>
+          Логин Cosplay2
+          <input
+            type="text"
+            name="cosplay2_username"
+            value=""
+            placeholder="{{ 'Сохранён — оставьте пустым без изменений' if cosplay2_has_private_credentials else 'Email или мобильный' }}"
+            autocomplete="off"
+          />
+        </label>
+        <label>
+          Пароль Cosplay2
+          <input
+            type="password"
+            name="cosplay2_password"
+            value=""
+            placeholder="{{ 'Сохранён — оставьте пустым без изменений' if cosplay2_has_private_credentials else 'Пароль' }}"
+            autocomplete="new-password"
+          />
+        </label>
+      </div>
       <p class="muted small-note">
         Логин и пароль сохраняются зашифрованно и никогда не показываются обратно в профиле. Этот режим отслеживает проверку, запрос материалов, рассмотрение, принятие и отклонение.
       </p>
@@ -325,15 +310,11 @@
 <script>
   (() => {
     const mode = document.getElementById("cosplay2-status-mode");
-    const publicSettings = document.getElementById("cosplay2-public-settings");
     const privateSettings = document.getElementById("cosplay2-private-settings");
-    if (!mode || !publicSettings || !privateSettings) return;
+    if (!mode || !privateSettings) return;
     const updateVisibility = () => {
-      const publicActive = mode.value === "public";
       const privateActive = mode.value === "private";
-      publicSettings.style.display = publicActive ? "" : "none";
       privateSettings.style.display = privateActive ? "" : "none";
-      publicSettings.querySelectorAll("input").forEach((input) => { input.disabled = !publicActive; });
       privateSettings.querySelectorAll("input").forEach((input) => { input.disabled = !privateActive; });
     };
     mode.addEventListener("change", updateVisibility);
