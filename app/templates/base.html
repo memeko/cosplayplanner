@@ -164,21 +164,29 @@
   </main>
   <footer class="site-footnote">
     <div class="legal-owner-details">
-      <strong>Владелец сайта: {{ legal_owner_name }}</strong>
-      <span>{{ legal_owner_address }}</span>
+      <div class="legal-owner-line">
+        <strong>Владелец сайта:</strong>
+        <details class="legal-owner-disclosure">
+          <summary>Братец Лис</summary>
+          <span class="legal-owner-full-name">{{ legal_owner_name }}</span>
+        </details>
+      </div>
+      <span>Место осуществления деятельности: г. Москва.</span>
       {% if legal_owner_inn %}<span>ИНН: {{ legal_owner_inn }}</span>{% endif %}
       <a href="mailto:{{ legal_owner_email }}">{{ legal_owner_email }}</a>
       {% if legal_owner_phone %}<a href="tel:{{ legal_owner_phone|replace(' ', '') }}">{{ legal_owner_phone }}</a>{% endif %}
-      {% if not legal_details_complete %}<span class="legal-config-warning">До публикации укажите ФИО и адрес владельца в настройках сервера.</span>{% endif %}
+      {% if not legal_details_complete %}<span class="legal-config-warning">До публикации укажите полное имя владельца в настройках сервера.</span>{% endif %}
     </div>
     <nav class="legal-links" aria-label="Юридическая информация">
-      <a href="/privacy-policy">Политика персональных данных</a>
-      <a href="/personal-data-consent">Согласие на обработку ПД</a>
-      <a href="/user-agreement">Пользовательское соглашение</a>
+      <a href="/privacy-policy">Политика персональных данных</a><span aria-hidden="true">•</span>
+      <a href="/personal-data-consent">Согласие на обработку ПД</a><span aria-hidden="true">•</span>
+      <a href="/user-agreement">Пользовательское соглашение</a><span aria-hidden="true">•</span>
       <a href="/cookie-policy">Cookies</a>
-      <button type="button" class="btn btn-small" data-cookie-settings>Настроить cookies</button>
     </nav>
-    {% if request.url.path == "/" and user %}<button type="button" class="btn btn-small btn-accent" id="support-pigeon-open">Написать в поддержку</button>{% endif %}
+    <div class="footer-support-actions">
+      {% if request.url.path == "/" and user %}<button type="button" class="btn btn-small btn-accent" id="support-pigeon-open">Написать в поддержку</button>{% endif %}
+      <button type="button" class="btn btn-small" data-cookie-settings>Настроить cookies</button>
+    </div>
   </footer>
   {% if request.url.path == "/" and user %}
   <div class="support-pigeon-overlay" id="support-pigeon-overlay" hidden aria-hidden="true">

@@ -231,13 +231,11 @@ def load_secret_key() -> str:
 PROJECT_NAME = load_project_name()
 SITE_URL = os.getenv("BASE_SITE_URL", "https://cosplay-planner.ru").rstrip("/")
 LEGAL_OWNER_NAME = os.getenv("LEGAL_OWNER_NAME", "ФИО владельца сайта не указано").strip()
-LEGAL_OWNER_ADDRESS = os.getenv("LEGAL_OWNER_ADDRESS", "Адрес владельца сайта не указан").strip()
-LEGAL_OWNER_EMAIL = os.getenv("LEGAL_OWNER_EMAIL", "remydes@vk.com").strip()
+LEGAL_OWNER_EMAIL = os.getenv("LEGAL_OWNER_EMAIL", "cosplay-planner@yandex.ru").strip()
 LEGAL_OWNER_PHONE = os.getenv("LEGAL_OWNER_PHONE", "").strip()
 LEGAL_OWNER_INN = os.getenv("LEGAL_OWNER_INN", "").strip()
 LEGAL_DETAILS_COMPLETE = bool(
     LEGAL_OWNER_NAME != "ФИО владельца сайта не указано"
-    and LEGAL_OWNER_ADDRESS != "Адрес владельца сайта не указан"
     and LEGAL_OWNER_EMAIL
 )
 PROJECT_ROOT_PATH = Path(__file__).resolve().parent.parent
@@ -331,6 +329,21 @@ RU_MONTH_NAMES = [
     "Октябрь",
     "Ноябрь",
     "Декабрь",
+]
+RU_MONTH_NAMES_GENITIVE = [
+    "",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
 ]
 
 DEFAULT_NOMINATIONS = [
@@ -3934,6 +3947,10 @@ def safe_date_with_leap_support(year: int, month: int, day: int) -> date | None:
         return None
 
 
+def russian_day_month_label(value: date) -> str:
+    return f"{value.day} {RU_MONTH_NAMES_GENITIVE[value.month]}"
+
+
 def upcoming_user_birthdays_this_week(users: list[User], today: date) -> list[dict[str, Any]]:
     week_end = today + timedelta(days=6)
     result: list[dict[str, Any]] = []
@@ -3954,6 +3971,7 @@ def upcoming_user_birthdays_this_week(users: list[User], today: date) -> list[di
         result.append(
             {
                 "date": candidate,
+                "date_label": russian_day_month_label(candidate),
                 "display_nick": display_nick,
                 "user": item,
             }
@@ -18274,7 +18292,6 @@ def template_response(
         "default_seo_description": SEO_DESCRIPTION,
         "default_seo_keywords": SEO_KEYWORDS,
         "legal_owner_name": LEGAL_OWNER_NAME,
-        "legal_owner_address": LEGAL_OWNER_ADDRESS,
         "legal_owner_email": LEGAL_OWNER_EMAIL,
         "legal_owner_phone": LEGAL_OWNER_PHONE,
         "legal_owner_inn": LEGAL_OWNER_INN,

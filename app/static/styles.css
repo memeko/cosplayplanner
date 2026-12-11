@@ -6504,9 +6504,16 @@ html[data-theme="dark"] .photoset-kanban-column.is-drag-over { background:rgba(1
 @media(max-width:600px){.task-quick-add{grid-template-columns:1fr}}
 
 .site-footnote { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:center; gap:18px 28px; margin-top:42px; padding:24px max(20px, calc((100vw - 1180px)/2)); border-top:1px solid rgba(123,114,255,.2); }
-.legal-owner-details,.legal-links { display:flex; flex-direction:column; gap:6px; max-width:520px; }
+.legal-owner-details { display:flex; flex-direction:column; gap:6px; max-width:520px; }
 .legal-owner-details { font-size:.88rem; }
-.legal-links { align-items:flex-start; }
+.legal-owner-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px; }
+.legal-owner-disclosure { position:relative; display:inline; }
+.legal-owner-disclosure summary { display:inline; color:var(--accent); font-weight:700; cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
+.legal-owner-disclosure summary::marker { content:""; }
+.legal-owner-full-name { display:block; margin-top:5px; padding:7px 10px; border:1px solid rgba(123,114,255,.25); border-radius:9px; background:rgba(123,114,255,.08); color:var(--text); font-weight:600; }
+.legal-links { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px; width:100%; font-size:.84rem; }
+.legal-links span { opacity:.55; }
+.footer-support-actions { display:flex; flex-direction:column; align-items:stretch; gap:8px; }
 .legal-config-warning { color:#9b3030; font-weight:700; }
 .policy-page { max-width:920px; margin-inline:auto; line-height:1.65; }
 .policy-page h2 { margin-top:30px; }
@@ -6516,4 +6523,4 @@ html[data-theme="dark"] .photoset-kanban-column.is-drag-over { background:rgba(1
 .cookie-banner h2 { margin:0 0 8px; font-size:1.2rem; }
 .cookie-banner p { margin:4px 0; }
 .cookie-banner-actions { display:flex; flex:0 0 auto; gap:10px; }
-@media(max-width:700px){.cookie-banner{left:10px;right:10px;bottom:10px;align-items:stretch;flex-direction:column}.cookie-banner-actions{display:grid;grid-template-columns:1fr 1fr}.site-footnote{justify-content:flex-start}.legal-links{width:100%}}
+@media(max-width:700px){.cookie-banner{left:10px;right:10px;bottom:10px;align-items:stretch;flex-direction:column}.cookie-banner-actions{display:grid;grid-template-columns:1fr 1fr}.site-footnote{justify-content:flex-start}.legal-links{justify-content:flex-start}.footer-support-actions{width:100%}}
