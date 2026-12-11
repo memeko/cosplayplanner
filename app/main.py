@@ -230,6 +230,16 @@ def load_secret_key() -> str:
 
 PROJECT_NAME = load_project_name()
 SITE_URL = os.getenv("BASE_SITE_URL", "https://cosplay-planner.ru").rstrip("/")
+LEGAL_OWNER_NAME = os.getenv("LEGAL_OWNER_NAME", "ФИО владельца сайта не указано").strip()
+LEGAL_OWNER_ADDRESS = os.getenv("LEGAL_OWNER_ADDRESS", "Адрес владельца сайта не указан").strip()
+LEGAL_OWNER_EMAIL = os.getenv("LEGAL_OWNER_EMAIL", "remydes@vk.com").strip()
+LEGAL_OWNER_PHONE = os.getenv("LEGAL_OWNER_PHONE", "").strip()
+LEGAL_OWNER_INN = os.getenv("LEGAL_OWNER_INN", "").strip()
+LEGAL_DETAILS_COMPLETE = bool(
+    LEGAL_OWNER_NAME != "ФИО владельца сайта не указано"
+    and LEGAL_OWNER_ADDRESS != "Адрес владельца сайта не указан"
+    and LEGAL_OWNER_EMAIL
+)
 PROJECT_ROOT_PATH = Path(__file__).resolve().parent.parent
 SEO_DESCRIPTION = (
     "Cosplay Planner — онлайн-органайзер для косплееров: косплей органайзер, "
@@ -2175,7 +2185,10 @@ def read_session_user_id_from_cookie(request: Request) -> int | None:
 async def restrict_smm_manager_scope(request: Request, call_next):
     path = request.url.path or "/"
     if (
-        path in {"/healthz", "/readyz", "/privacy-policy", "/logout", "/"}
+        path in {
+            "/healthz", "/readyz", "/privacy-policy", "/personal-data-consent",
+            "/user-agreement", "/cookie-policy", "/logout", "/"
+        }
         or path.startswith("/static/")
         or path.startswith("/profile")
         or path.startswith("/admin/")
@@ -18260,6 +18273,12 @@ def template_response(
         "site_url": SITE_URL,
         "default_seo_description": SEO_DESCRIPTION,
         "default_seo_keywords": SEO_KEYWORDS,
+        "legal_owner_name": LEGAL_OWNER_NAME,
+        "legal_owner_address": LEGAL_OWNER_ADDRESS,
+        "legal_owner_email": LEGAL_OWNER_EMAIL,
+        "legal_owner_phone": LEGAL_OWNER_PHONE,
+        "legal_owner_inn": LEGAL_OWNER_INN,
+        "legal_details_complete": LEGAL_DETAILS_COMPLETE,
     }
     payload.update(context)
     return templates.TemplateResponse(name, payload, status_code=status_code)
@@ -18291,6 +18310,9 @@ def public_site_map_entries() -> list[dict[str, str]]:
         {"path": "/register", "changefreq": "monthly", "priority": "0.8", "lastmod": lastmod},
         {"path": "/forgot-password", "changefreq": "yearly", "priority": "0.5", "lastmod": lastmod},
         {"path": "/privacy-policy", "changefreq": "yearly", "priority": "0.4", "lastmod": lastmod},
+        {"path": "/personal-data-consent", "changefreq": "yearly", "priority": "0.3", "lastmod": lastmod},
+        {"path": "/user-agreement", "changefreq": "yearly", "priority": "0.3", "lastmod": lastmod},
+        {"path": "/cookie-policy", "changefreq": "yearly", "priority": "0.3", "lastmod": lastmod},
         {"path": "/llms.txt", "changefreq": "monthly", "priority": "0.3", "lastmod": lastmod},
     ]
 
@@ -20740,6 +20762,24 @@ def privacy_policy_page(request: Request, db: Session = Depends(get_db)):
     return template_response(request, "privacy_policy.html", user=user, active_tab=None)
 
 
+@app.get("/personal-data-consent", response_class=HTMLResponse)
+def personal_data_consent_page(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    return template_response(request, "personal_data_consent.html", user=user, active_tab=None)
+
+
+@app.get("/user-agreement", response_class=HTMLResponse)
+def user_agreement_page(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    return template_response(request, "user_agreement.html", user=user, active_tab=None)
+
+
+@app.get("/cookie-policy", response_class=HTMLResponse)
+def cookie_policy_page(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    return template_response(request, "cookie_policy.html", user=user, active_tab=None)
+
+
 @app.get("/register", response_class=HTMLResponse)
 def register_page(request: Request, db: Session = Depends(get_db)):
     user = current_user(request, db)
@@ -20765,9 +20805,14 @@ async def register_submit(request: Request, db: Session = Depends(get_db)):
     verification_code = normalize_registration_code(form.get("email_verification_code"))
     telegram_secret_code = str(form.get("telegram_secret_code", "")).strip()
     is_smm_manager = str(form.get("is_smm_manager", "")).strip().lower() in {"1", "true", "on", "yes"}
+    personal_data_consent = str(form.get("personal_data_consent", "")).strip().lower() in {"1", "true", "on", "yes"}
+    user_agreement_accepted = str(form.get("user_agreement_accepted", "")).strip().lower() in {"1", "true", "on", "yes"}
 
     if not username or not email or not password:
         add_flash(request, "Заполните все обязательные поля.", "error")
+        return redirect("/register")
+    if not personal_data_consent or not user_agreement_accepted:
+        add_flash(request, "Нужно отдельно принять согласие на обработку персональных данных и Пользовательское соглашение.", "error")
         return redirect("/register")
 
     if not email_has_allowed_domain(email):
@@ -20809,6 +20854,9 @@ async def register_submit(request: Request, db: Session = Depends(get_db)):
         )
         db.add(user)
         db.flush()
+        consent_record = json.dumps({"accepted_at": datetime.utcnow().isoformat() + "Z", "version": "2026-12-11", "ip": request.client.host if request.client else ""}, ensure_ascii=False)
+        set_user_option_value(db, user.id, "legal_personal_data_consent", consent_record)
+        set_user_option_value(db, user.id, "legal_user_agreement", consent_record)
         if pending.telegram_secret_code_hash:
             user.telegram_secret_code_hash = pending.telegram_secret_code_hash
             user.telegram_secret_code_updated_at = datetime.utcnow()
@@ -20877,6 +20925,8 @@ def registration_form_values(form: Any) -> dict[str, Any]:
         "password_confirm": str(form.get("password_confirm", "")),
         "telegram_secret_code": str(form.get("telegram_secret_code", "")).strip(),
         "is_smm_manager": str(form.get("is_smm_manager", "")).strip().lower() in {"1", "true", "on", "yes"},
+        "personal_data_consent": str(form.get("personal_data_consent", "")).strip().lower() in {"1", "true", "on", "yes"},
+        "user_agreement_accepted": str(form.get("user_agreement_accepted", "")).strip().lower() in {"1", "true", "on", "yes"},
     }
 
 
@@ -20886,6 +20936,8 @@ def validate_registration_form(db: Session, values: dict[str, Any]) -> str:
     password = str(values["password"])
     if not username or not email or not password:
         return "Заполните все обязательные поля."
+    if not values["personal_data_consent"] or not values["user_agreement_accepted"]:
+        return "Для регистрации нужно отдельно принять согласие на обработку персональных данных и Пользовательское соглашение."
     if not email_has_allowed_domain(email):
         return allowed_email_domain_message()
     if password != str(values["password_confirm"]):
@@ -20950,6 +21002,9 @@ async def register_verify_code(request: Request, db: Session = Depends(get_db)) 
     user = User(username=pending.username, cosplay_nick=pending.username, email=pending.email, password_hash=pending.password_hash)
     db.add(user)
     db.flush()
+    consent_record = json.dumps({"accepted_at": datetime.utcnow().isoformat() + "Z", "version": "2026-12-11", "ip": request.client.host if request.client else ""}, ensure_ascii=False)
+    set_user_option_value(db, user.id, "legal_personal_data_consent", consent_record)
+    set_user_option_value(db, user.id, "legal_user_agreement", consent_record)
     if pending.telegram_secret_code_hash:
         user.telegram_secret_code_hash = pending.telegram_secret_code_hash
         user.telegram_secret_code_updated_at = datetime.utcnow()
