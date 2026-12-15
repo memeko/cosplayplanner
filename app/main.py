@@ -31212,7 +31212,21 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
     if editing_content_post:
         editing_content_post_copost_user = content_post_shared_partner_user(db, editing_content_post)
 
-    content_telegram_analytics = build_content_telegram_analytics(db, content_owner)
+    content_telegram_analytics = build_content_telegram_analytics(db, None)
+    if active_view == CALENDAR_VIEW_CONTENT and content_section == "lab":
+        try:
+            content_telegram_analytics = build_content_telegram_analytics(db, content_owner)
+        except Exception as exc:
+            # Analytics is an optional enhancement and must never make the
+            # entire calendar unavailable because Telegram returned an
+            # unexpected value or a deployment is still applying its schema.
+            if isinstance(exc, SQLAlchemyError):
+                db.rollback()
+            print(f"[content-analytics] failed to build Telegram metrics: {exc!r}", file=sys.stderr)
+            content_telegram_analytics = build_content_telegram_analytics(db, None)
+            content_telegram_analytics["error"] = (
+                "Статистика Telegram временно недоступна. Остальные инструменты Лаборатории работают."
+            )
 
     return template_response(
         request,
