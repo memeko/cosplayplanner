@@ -1349,6 +1349,15 @@
       const response = await fetch(`/my-calendar/content/${button.dataset.deletePost}/delete`, {method:'POST', body});
       if (response.ok) window.location.reload(); else alert('Не удалось удалить черновик.');
     }));
+    lab.querySelectorAll('[data-delete-rubric]').forEach((button) => button.addEventListener('click', async (event) => {
+      event.preventDefault(); event.stopPropagation();
+      const rubric = button.dataset.deleteRubric || '';
+      if (!rubric || !confirm(`Удалить рубрику «${rubric}» и её тег? Созданные посты останутся без изменений.`)) return;
+      const body = new FormData(); body.set('rubric', rubric); body.set('content_scope', '{{ content_scope }}');
+      {% if content_owner_id %}body.set('content_owner_id', '{{ content_owner_id }}');{% endif %}
+      const response = await fetch('/my-calendar/content/rubrics/delete', {method:'POST', body});
+      if (response.ok) window.location.reload(); else alert('Не удалось удалить рубрику.');
+    }));
     lab.querySelector('[data-draft-form]')?.addEventListener('submit', async (event) => {
       event.preventDefault(); const form = event.currentTarget; const status = lab.querySelector('[data-draft-status]'); status.textContent = 'Сохраняю…';
       const response = await fetch('/my-calendar/content/lab/drafts', {method:'POST', body:new FormData(form)}); const payload = await response.json();

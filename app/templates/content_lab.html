@@ -7,9 +7,56 @@
     <button class="btn btn-accent" type="button" data-lab-open-draft>+ Новый черновик</button>
   </header>
 
+  <section class="box content-lab-section content-analytics" aria-labelledby="content-analytics-title">
+    <div class="content-lab-section-head">
+      <div><span class="content-lab-index">01</span><h3 id="content-analytics-title">Аналитика Telegram-канала</h3></div>
+      <p>Ритм и вовлечение за последние 7 дней по данным подключённого канала.</p>
+    </div>
+    {% if content_telegram_analytics.enabled %}
+      {% set analytics = content_telegram_analytics %}
+      <div class="content-analytics-grid">
+        <article class="content-analytics-card content-temperature is-{{ analytics.temperature.key }}">
+          <div class="content-analytics-card-head"><span>Градус</span><span class="content-temperature-icon">{{ analytics.temperature.icon }}</span></div>
+          <strong>{{ analytics.temperature.label }}</strong>
+          <p>{{ analytics.posts_count }} {{ 'публикация' if analytics.posts_count == 1 else 'публикации' if analytics.posts_count in [2,3,4] else 'публикаций' }} за 7 дней</p>
+          <div class="content-temperature-scale" aria-label="Градус активности: {{ analytics.temperature.score }} из 100"><i style="--temperature-score:{{ analytics.temperature.score }}%"></i></div>
+          <small>0 — тишина · 1–3 — прохладно · 4–9 — комфортно · 10+ — горячо</small>
+        </article>
+        <article class="content-analytics-card">
+          <div class="content-analytics-card-head"><span>LoveRate</span><span>♥</span></div>
+          {% if analytics.love_rate is not none %}<strong>{{ '%.2f'|format(analytics.love_rate) }}%</strong><p>Среднее число реакций к подписчикам</p>{% else %}<strong>—</strong><p>Реакции или число подписчиков пока недоступны</p>{% endif %}
+        </article>
+        <article class="content-analytics-card">
+          <div class="content-analytics-card-head"><span>ViewRate</span><span>◉</span></div>
+          {% if analytics.view_rate is not none %}<strong>{{ '%.1f'|format(analytics.view_rate) }}%</strong><p>Средние просмотры к подписчикам</p>{% else %}<strong>—</strong><p>Просмотры или число подписчиков пока недоступны</p>{% endif %}
+        </article>
+        <article class="content-analytics-card">
+          <div class="content-analytics-card-head"><span>Реакции / просмотры</span><span>↗</span></div>
+          {% if analytics.reaction_view_rate is not none %}<strong>{{ '%.2f'|format(analytics.reaction_view_rate) }}%</strong><p>Доля просмотров, завершившихся реакцией</p>{% else %}<strong>—</strong><p>Нужны данные о просмотрах и реакциях</p>{% endif %}
+        </article>
+      </div>
+      <div class="content-channel-analytics">
+        {% for channel in analytics.channels %}
+        <article class="content-channel-analytics-row">
+          <div><strong>{{ channel.title }}</strong><small>{{ channel.chat_id }}</small></div>
+          <dl>
+            <div><dt>Посты</dt><dd>{{ channel.posts_count }}</dd></div>
+            <div><dt>Подписчики</dt><dd>{{ channel.subscribers_count if channel.subscribers_count is not none else '—' }}</dd></div>
+            <div><dt>Ср. просмотры</dt><dd>{{ channel.average_views|round|int if channel.average_views is not none else '—' }}</dd></div>
+            <div><dt>Ср. реакции</dt><dd>{{ '%.1f'|format(channel.average_reactions) if channel.average_reactions is not none else '—' }}</dd></div>
+          </dl>
+        </article>
+        {% endfor %}
+      </div>
+      <p class="content-analytics-note">LoveRate = среднее число реакций на пост ÷ число подписчиков × 100. Telegram отдаёт статистику не для всех каналов и постов; недоступные значения отмечены тире.</p>
+    {% else %}
+      <div class="content-lab-empty">{{ content_telegram_analytics.error }}</div>
+    {% endif %}
+  </section>
+
   <section class="content-lab-tools" aria-label="Инструменты лаборатории">
     <div class="content-lab-section-head">
-      <div><span class="content-lab-index">01</span><h3>Инструменты создания</h3></div>
+      <div><span class="content-lab-index">02</span><h3>Инструменты создания</h3></div>
       <p>Подготовьте текст и изображения, не покидая лабораторию.</p>
     </div>
     {% include "_content_lab_tools.html" %}
@@ -17,7 +64,7 @@
 
   <section class="box content-lab-section">
     <div class="content-lab-section-head">
-      <div><span class="content-lab-index">02</span><h3>Матрица контента</h3></div>
+      <div><span class="content-lab-index">03</span><h3>Матрица контента</h3></div>
       <p>Перетаскивайте рубрики и форматы. Один элемент можно использовать сколько угодно раз.</p>
     </div>
     <div class="content-lab-palette">
@@ -25,7 +72,10 @@
         <strong>Теги и рубрики</strong>
         <div class="content-lab-token-list">
           {% for rubric in content_rubric_options %}
-            <button type="button" draggable="true" class="lab-token lab-token-rubric" data-lab-token="{{ rubric }}" data-token-type="rubric" data-token-color="{{ content_rubric_colors.get(rubric, '#8ecae6') }}" style="--token-color:{{ content_rubric_colors.get(rubric, '#8ecae6') }}">{{ rubric }}{% if content_rubric_tags.get(rubric) %}<small>{{ content_rubric_tags.get(rubric) }}</small>{% endif %}</button>
+            <span class="lab-rubric-manage" style="--token-color:{{ content_rubric_colors.get(rubric, '#8ecae6') }}">
+              <button type="button" draggable="true" class="lab-token lab-token-rubric" data-lab-token="{{ rubric }}" data-token-type="rubric" data-token-color="{{ content_rubric_colors.get(rubric, '#8ecae6') }}">{{ rubric }}{% if content_rubric_tags.get(rubric) %}<small>{{ content_rubric_tags.get(rubric) }}</small>{% endif %}</button>
+              <button type="button" class="lab-rubric-delete" data-delete-rubric="{{ rubric }}" aria-label="Удалить рубрику {{ rubric }}" title="Удалить рубрику">×</button>
+            </span>
           {% endfor %}
         </div>
         <form class="content-lab-rubric-form" data-rubric-form>
@@ -66,7 +116,7 @@
 
   <section class="box content-lab-section">
     <div class="content-lab-section-head">
-      <div><span class="content-lab-index">03</span><h3>Склад</h3></div>
+      <div><span class="content-lab-index">04</span><h3>Склад</h3></div>
       <div class="content-lab-section-actions"><p>Все неопубликованные материалы. Потяните карточку за верхнюю часть и бросьте на день календаря.</p><button class="btn btn-accent btn-small" type="button" data-lab-open-draft>+ Новый черновик</button></div>
     </div>
     <div class="content-warehouse" data-warehouse>
@@ -78,7 +128,7 @@
             {% if media %}<img src="{{ media[0] }}" alt="" loading="lazy" />{% else %}<span>Черновик</span>{% endif %}
           </div>
           <div class="warehouse-card-body">
-            <div class="warehouse-card-meta"><span>{% if post.lab_scheduled %}В календаре{% else %}{{ content_status_labels.get(post.status, 'Черновик') }}{% endif %}</span><time>{{ post.publish_date.strftime('%d.%m.%Y') }}</time></div>
+            <div class="warehouse-card-meta"><span>{% if post.lab_scheduled %}В календаре{% else %}{{ content_status_labels.get(post.status, 'Черновик') }}{% endif %}</span><time>{{ post.publish_date.strftime('%d.%m.%Y') if post.publish_date else 'Без даты' }}</time></div>
             <h4>{{ post.title or 'Без названия' }}</h4>
             <p>{{ post.description or 'Текст пока не добавлен' }}</p>
             <div class="warehouse-card-foot"><span class="lab-token lab-token-rubric" style="--token-color:{{ content_rubric_colors.get(post.rubric or 'Неизвестно', '#8ecae6') }}">{{ post.rubric or 'Неизвестно' }}</span><a href="/my-calendar?{{ content_view_query }}&edit_post_id={{ post.id }}#content-form">Открыть</a></div>
@@ -92,7 +142,7 @@
 
   <section class="box content-lab-section">
     <div class="content-lab-section-head">
-      <div><span class="content-lab-index">04</span><h3>Ближайшие две недели</h3></div>
+      <div><span class="content-lab-index">05</span><h3>Ближайшие две недели</h3></div>
       <p>Карточки можно переносить между четырнадцатью днями — дата публикации обновится сразу.</p>
     </div>
     <div class="lab-week-calendar">

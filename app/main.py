@@ -1504,6 +1504,48 @@ SEASONAL_INFO_EVENTS = [
 ]
 
 
+def migrate_content_plan_publish_date_nullable(conn: Any) -> bool:
+    inspector = inspect(conn)
+    if "content_plan_posts" not in set(inspector.get_table_names()):
+        return False
+    publish_date_column = next(
+        (column for column in inspector.get_columns("content_plan_posts") if column["name"] == "publish_date"),
+        None,
+    )
+    if not publish_date_column or bool(publish_date_column.get("nullable")):
+        return False
+
+    create_sql = str(
+        conn.execute(
+            text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'content_plan_posts'")
+        ).scalar()
+        or ""
+    )
+    nullable_create_sql = re.sub(
+        r"\bpublish_date\s+DATE\s+NOT\s+NULL\b",
+        "publish_date DATE",
+        create_sql,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if nullable_create_sql == create_sql:
+        raise RuntimeError("Не удалось подготовить миграцию даты черновика контент-плана.")
+    old_columns = [column["name"] for column in inspector.get_columns("content_plan_posts")]
+    quoted_columns = ", ".join(f'"{column}"' for column in old_columns)
+    conn.execute(text("ALTER TABLE content_plan_posts RENAME TO content_plan_posts_with_required_date"))
+    conn.execute(text(nullable_create_sql))
+    conn.execute(
+        text(
+            f"INSERT INTO content_plan_posts ({quoted_columns}) "
+            f"SELECT {quoted_columns} FROM content_plan_posts_with_required_date"
+        )
+    )
+    conn.execute(text("DROP TABLE content_plan_posts_with_required_date"))
+    for table_index in ContentPlanPost.__table__.indexes:
+        table_index.create(bind=conn, checkfirst=True)
+    return True
+
+
 def apply_schema_migrations() -> None:
     # Lightweight SQLite migration path for local/self-host deployments.
     if not str(engine.url).startswith("sqlite"):
@@ -1860,11 +1902,23 @@ def apply_schema_migrations() -> None:
             ("threads_published_at", "DATETIME"),
             ("rednote_published_at", "DATETIME"),
         ],
+        "content_channel_posts": [
+            ("views_count", "INTEGER"),
+            ("reactions_count", "INTEGER"),
+            ("subscribers_count", "INTEGER"),
+        ],
     }
 
     with engine.begin() as conn:
         inspector = inspect(conn)
         existing_tables = set(inspector.get_table_names())
+
+        # Older installations created publish_date as NOT NULL. Warehouse drafts
+        # need a genuine undated state, so rebuild this SQLite table once while
+        # preserving every existing row and constraint.
+        if migrate_content_plan_publish_date_nullable(conn):
+            inspector = inspect(conn)
+            existing_tables = set(inspector.get_table_names())
 
         # Ensure table exists (create via SQLAlchemy metadata when possible).
         if "festival_notifications" not in existing_tables:
@@ -9942,6 +9996,20 @@ def bot_public_festivals(db: Session, *, city: str = "", days: int | None = None
     rows = db.execute(
         select(Festival).where(Festival.event_date.is_not(None), Festival.event_date >= today)
     ).scalars().all()
+    subscriber_rows = db.execute(
+        select(ContentChannelPost)
+        .where(
+            ContentChannelPost.user_id == user_id,
+            ContentChannelPost.platform == "telegram",
+            ContentChannelPost.subscribers_count.is_not(None),
+        )
+        .order_by(ContentChannelPost.published_at.desc(), ContentChannelPost.id.desc())
+    ).scalars().all()
+    latest_subscribers: dict[str, int] = {}
+    for subscriber_row in subscriber_rows:
+        subscriber_chat_id = normalize_telegram_target(str(subscriber_row.chat_id or ""))
+        if subscriber_chat_id and subscriber_chat_id not in latest_subscribers:
+            latest_subscribers[subscriber_chat_id] = int(subscriber_row.subscribers_count)
     unique: list[Festival] = []
     for item in rows:
         if city_needle and " ".join(str(item.city or "").split()).casefold() != city_needle:
@@ -11042,6 +11110,48 @@ def build_telegram_public_channel_feed_url(channel_slug: str) -> str:
     return f"https://t.me/s/{normalized_slug}"
 
 
+def parse_telegram_compact_count(value: str | None) -> int | None:
+    normalized = html.unescape(str(value or "")).replace("\xa0", " ").strip().upper()
+    if not normalized:
+        return None
+    normalized = re.sub(r"\s+", "", normalized).replace(",", ".")
+    match = re.search(r"(?P<number>\d+(?:\.\d+)?)(?P<suffix>[KMBКМВ]?)", normalized)
+    if not match:
+        return None
+    multiplier = {
+        "": 1,
+        "K": 1_000,
+        "К": 1_000,
+        "M": 1_000_000,
+        "М": 1_000_000,
+        "B": 1_000_000_000,
+        "В": 1_000_000_000,
+    }.get(match.group("suffix"), 1)
+    try:
+        return max(0, int(float(match.group("number")) * multiplier))
+    except ValueError:
+        return None
+
+
+def extract_telegram_public_channel_subscribers(html_text: str) -> int | None:
+    for match in re.finditer(
+        r'<div[^>]*class="[^"]*tgme_channel_info_counter[^"]*"[^>]*>(.*?)</div>',
+        html_text or "",
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        chunk = match.group(1)
+        if not re.search(r"subscriber|подписчик|member|участник", chunk, flags=re.IGNORECASE):
+            continue
+        value_match = re.search(
+            r'class="[^"]*counter_value[^"]*"[^>]*>(.*?)</',
+            chunk,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if value_match:
+            return parse_telegram_compact_count(compact_plain_text_from_html_fragment(value_match.group(1)))
+    return None
+
+
 def parse_telegram_public_channel_posts_from_html(html_text: str) -> list[dict[str, Any]]:
     if not html_text:
         return []
@@ -11098,11 +11208,37 @@ def parse_telegram_public_channel_posts_from_html(html_text: str) -> list[dict[s
             else:
                 message_text = "Пост без текста"
 
+        views_count = None
+        views_match = re.search(
+            r'class="[^"]*tgme_widget_message_views[^"]*"[^>]*>(.*?)</',
+            chunk,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if views_match:
+            views_count = parse_telegram_compact_count(compact_plain_text_from_html_fragment(views_match.group(1)))
+
+        reactions_count = 0
+        reaction_values = re.findall(
+            r'class="[^"]*(?:tgme_reaction_count|reaction_count)[^"]*"[^>]*>(.*?)</',
+            chunk,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        for reaction_value in reaction_values:
+            parsed_reaction_count = parse_telegram_compact_count(
+                compact_plain_text_from_html_fragment(reaction_value)
+            )
+            if parsed_reaction_count is not None:
+                reactions_count += parsed_reaction_count
+        if not reaction_values:
+            reactions_count = None
+
         parsed_posts.append(
             {
                 "message_id": message_id,
                 "published_at": published_at,
                 "message_text": message_text,
+                "views_count": views_count,
+                "reactions_count": reactions_count,
             }
         )
     return parsed_posts
@@ -11159,6 +11295,7 @@ def sync_public_telegram_channel_posts_for_user_with_report(
 
         saved_chat_id = normalize_telegram_target(chat_id) or f"@{channel_slug}"
         chat_title = str(channel.get("title") or f"@{channel_slug}").strip()[:255] or f"@{channel_slug}"
+        subscribers_count = extract_telegram_public_channel_subscribers(response.text)
         report["web_parser_synced_channels"] = int(report.get("web_parser_synced_channels", 0)) + 1
 
         for post in page_posts:
@@ -11167,6 +11304,8 @@ def sync_public_telegram_channel_posts_for_user_with_report(
                 continue
             published_at = normalize_datetime(post.get("published_at")) or datetime.utcnow()
             message_text = str(post.get("message_text") or "").strip() or "Пост без текста"
+            views_count = post.get("views_count")
+            reactions_count = post.get("reactions_count")
             existing_row = db.execute(
                 select(ContentChannelPost).where(
                     ContentChannelPost.user_id == user_id,
@@ -11186,6 +11325,14 @@ def sync_public_telegram_channel_posts_for_user_with_report(
                 if normalize_datetime(existing_row.published_at) != published_at:
                     existing_row.published_at = published_at
                     changed = True
+                for field_name, field_value in (
+                    ("views_count", views_count),
+                    ("reactions_count", reactions_count),
+                    ("subscribers_count", subscribers_count),
+                ):
+                    if field_value is not None and getattr(existing_row, field_name) != field_value:
+                        setattr(existing_row, field_name, field_value)
+                        changed = True
                 if changed:
                     report["web_parser_updated_posts"] = int(report.get("web_parser_updated_posts", 0)) + 1
                     has_changes = True
@@ -11199,6 +11346,9 @@ def sync_public_telegram_channel_posts_for_user_with_report(
                     chat_title=chat_title,
                     message_id=message_id,
                     message_text=message_text,
+                    views_count=views_count,
+                    reactions_count=reactions_count,
+                    subscribers_count=subscribers_count,
                     published_at=published_at,
                 )
             )
@@ -11252,6 +11402,8 @@ def sync_external_telegram_channel_posts_for_user_with_report(
         report["error"] = "Список Telegram-каналов содержит некорректные chat_id."
         return report
 
+    subscribers_by_chat_id: dict[str, int] = {}
+
     bot_token = str(get_secret_user_option_value(db, user_id, CONTENT_TELEGRAM_TOKEN_GROUP) or "").strip()
     has_changes = False
     next_offset = parse_content_telegram_updates_offset(
@@ -11260,6 +11412,18 @@ def sync_external_telegram_channel_posts_for_user_with_report(
     report["offset_before"] = int(next_offset)
     max_seen_update_id = next_offset - 1 if next_offset > 0 else -1
     if bot_token:
+        for configured_chat_id in channels_by_chat_id:
+            try:
+                member_count_payload = telegram_custom_request(
+                    bot_token,
+                    "getChatMemberCount",
+                    json_payload={"chat_id": configured_chat_id},
+                )
+                member_count = parse_positive_int(str(member_count_payload.get("result") or ""))
+                if member_count is not None:
+                    subscribers_by_chat_id[configured_chat_id] = int(member_count)
+            except RuntimeError:
+                pass
         if include_diagnostics:
             try:
                 webhook_payload = telegram_custom_request(bot_token, "getWebhookInfo")
@@ -11359,6 +11523,16 @@ def sync_external_telegram_channel_posts_for_user_with_report(
                 )
                 chat_title = str(matched_channel.get("title") or chat_payload.get("title") or saved_chat_id).strip()[:255]
                 message_text = extract_content_telegram_channel_message_text(channel_post)
+                views_count = parse_positive_int(str(channel_post.get("views") or ""))
+                reactions_count = None
+                raw_reactions = channel_post.get("reactions")
+                if isinstance(raw_reactions, list):
+                    reactions_count = sum(
+                        int(parse_positive_int(str(item.get("total_count") or item.get("count") or "")) or 0)
+                        for item in raw_reactions
+                        if isinstance(item, dict)
+                    )
+                subscribers_count = subscribers_by_chat_id.get(saved_chat_id)
 
                 existing_row = db.execute(
                     select(ContentChannelPost).where(
@@ -11379,6 +11553,14 @@ def sync_external_telegram_channel_posts_for_user_with_report(
                     if existing_row.published_at != published_at:
                         existing_row.published_at = published_at
                         changed = True
+                    for field_name, field_value in (
+                        ("views_count", views_count),
+                        ("reactions_count", reactions_count),
+                        ("subscribers_count", subscribers_count),
+                    ):
+                        if field_value is not None and getattr(existing_row, field_name) != field_value:
+                            setattr(existing_row, field_name, field_value)
+                            changed = True
                     if changed:
                         report["updated_posts"] = int(report["updated_posts"]) + 1
                         has_changes = True
@@ -11392,6 +11574,9 @@ def sync_external_telegram_channel_posts_for_user_with_report(
                         chat_title=chat_title,
                         message_id=message_id,
                         message_text=message_text,
+                        views_count=views_count,
+                        reactions_count=reactions_count,
+                        subscribers_count=subscribers_count,
                         published_at=published_at,
                     )
                 )
@@ -11709,6 +11894,119 @@ def build_content_telegram_weekly_review(
     review["channels"] = sorted(channel_stats.values(), key=lambda item: str(item.get("title") or "").casefold())
     review["posts"] = posts_rows[:80]
     return review
+
+
+def content_temperature_for_posts(posts_count: int) -> dict[str, Any]:
+    normalized_count = max(0, int(posts_count or 0))
+    if normalized_count >= 10:
+        return {"key": "hot", "label": "Горячо", "icon": "🔥", "score": 100}
+    if normalized_count >= 4:
+        return {"key": "comfortable", "label": "Комфортно", "icon": "●", "score": 60}
+    if normalized_count >= 1:
+        return {"key": "cool", "label": "Прохладно", "icon": "❄", "score": 30}
+    return {"key": "silent", "label": "Тишина", "icon": "○", "score": 5}
+
+
+def build_content_telegram_analytics(db: Session, content_owner: User | None) -> dict[str, Any]:
+    analytics: dict[str, Any] = {
+        "enabled": False,
+        "error": "",
+        "period_label": "Последние 7 дней",
+        "channels": [],
+        "posts_count": 0,
+        "temperature": content_temperature_for_posts(0),
+        "love_rate": None,
+        "view_rate": None,
+        "reaction_view_rate": None,
+        "average_views": None,
+        "average_reactions": None,
+    }
+    if not content_owner:
+        analytics["error"] = "Контент-план не выбран."
+        return analytics
+    user_id = parse_positive_int(str(getattr(content_owner, "id", "") or ""))
+    if not user_id:
+        analytics["error"] = "Не удалось определить владельца контент-плана."
+        return analytics
+    configured_channels = get_content_telegram_channels(db, user_id)
+    if not configured_channels:
+        analytics["error"] = "Подключите Telegram-канал, чтобы увидеть аналитику."
+        return analytics
+
+    analytics["enabled"] = True
+    period_start = datetime.utcnow() - timedelta(days=7)
+    rows = db.execute(
+        select(ContentChannelPost)
+        .where(
+            ContentChannelPost.user_id == user_id,
+            ContentChannelPost.platform == "telegram",
+            ContentChannelPost.published_at >= period_start,
+        )
+        .order_by(ContentChannelPost.published_at.desc(), ContentChannelPost.id.desc())
+    ).scalars().all()
+
+    normalized_channels = {
+        normalize_telegram_target(str(channel.get("chat_id") or "")): {
+            "chat_id": normalize_telegram_target(str(channel.get("chat_id") or "")),
+            "title": str(channel.get("title") or channel.get("chat_id") or "Telegram").strip(),
+        }
+        for channel in configured_channels
+        if normalize_telegram_target(str(channel.get("chat_id") or ""))
+    }
+    channel_rows: dict[str, list[ContentChannelPost]] = defaultdict(list)
+    for row in rows:
+        channel_rows[normalize_telegram_target(str(row.chat_id or ""))].append(row)
+
+    def metric_values(items: list[ContentChannelPost], field_name: str) -> list[int]:
+        return [int(value) for item in items if (value := getattr(item, field_name, None)) is not None]
+
+    channel_cards: list[dict[str, Any]] = []
+    for chat_id, channel in normalized_channels.items():
+        items = channel_rows.get(chat_id, [])
+        views = metric_values(items, "views_count")
+        reactions = metric_values(items, "reactions_count")
+        subscribers = latest_subscribers.get(chat_id)
+        average_views = (sum(views) / len(views)) if views else None
+        average_reactions = (sum(reactions) / len(reactions)) if reactions else None
+        total_views = sum(views) if views else None
+        total_reactions = sum(reactions) if reactions else None
+        channel_cards.append(
+            {
+                **channel,
+                "posts_count": len(items),
+                "temperature": content_temperature_for_posts(len(items)),
+                "subscribers_count": subscribers,
+                "average_views": average_views,
+                "average_reactions": average_reactions,
+                "love_rate": (average_reactions / subscribers * 100) if average_reactions is not None and subscribers else None,
+                "view_rate": (average_views / subscribers * 100) if average_views is not None and subscribers else None,
+                "reaction_view_rate": (total_reactions / total_views * 100) if total_reactions is not None and total_views else None,
+                "measured_posts": max(len(views), len(reactions)),
+            }
+        )
+
+    all_views = metric_values(rows, "views_count")
+    all_reactions = metric_values(rows, "reactions_count")
+    subscriber_values = [card["subscribers_count"] for card in channel_cards if card["subscribers_count"]]
+    average_views = (sum(all_views) / len(all_views)) if all_views else None
+    average_reactions = (sum(all_reactions) / len(all_reactions)) if all_reactions else None
+    total_subscribers = sum(subscriber_values) if subscriber_values else None
+    analytics.update(
+        {
+            "channels": channel_cards,
+            "posts_count": len(rows),
+            "temperature": content_temperature_for_posts(len(rows)),
+            "average_views": average_views,
+            "average_reactions": average_reactions,
+            "love_rate": (average_reactions / total_subscribers * 100) if average_reactions is not None and total_subscribers else None,
+            "view_rate": (average_views / total_subscribers * 100) if average_views is not None and total_subscribers else None,
+            "reaction_view_rate": (sum(all_reactions) / sum(all_views) * 100) if all_reactions and sum(all_views) else None,
+        }
+    )
+    if len(channel_cards) == 1:
+        for metric_key in ("love_rate", "view_rate", "reaction_view_rate"):
+            analytics[metric_key] = channel_cards[0][metric_key]
+    return analytics
 
 
 def sync_external_telegram_channel_posts() -> None:
@@ -30914,6 +31212,8 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
     if editing_content_post:
         editing_content_post_copost_user = content_post_shared_partner_user(db, editing_content_post)
 
+    content_telegram_analytics = build_content_telegram_analytics(db, content_owner)
+
     return template_response(
         request,
         "my_calendar.html",
@@ -30935,6 +31235,7 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
         content_rubric_tags=rubric_tags,
         content_lab_week_days=lab_week_days,
         content_lab_drafts=[post for post in content_posts if normalize_content_status(post.status) != "published"],
+        content_telegram_analytics=content_telegram_analytics,
         content_form=get_content_plan_form_values(
             editing_content_post,
             rubric_tags,
@@ -31831,8 +32132,8 @@ async def content_lab_create_draft(request: Request, db: Session = Depends(get_d
     if not title:
         return JSONResponse({"detail": "Укажите название черновика."}, status_code=400)
     raw_date = str(form.get("publish_date", "")).strip()
-    publish_date = parse_date(raw_date) if raw_date else date.today()
-    if not publish_date:
+    publish_date = parse_date(raw_date) if raw_date else None
+    if raw_date and not publish_date:
         return JSONResponse({"detail": "Некорректная дата."}, status_code=400)
     rubric = str(form.get("rubric", "")).strip() or "Неизвестно"
     body = str(form.get("body", "")).strip()
@@ -31860,7 +32161,7 @@ async def content_lab_create_draft(request: Request, db: Session = Depends(get_d
         title=title[:255],
         description=re.sub(r"<[^>]+>", " ", body)[:1000],
         publish_date=publish_date,
-        publish_time=parse_time_hhmm(str(form.get("publish_time", "")).strip()),
+        publish_time=(parse_time_hhmm(str(form.get("publish_time", "")).strip()) if publish_date else None),
         socials_json=[],
         rubric=rubric[:120],
         rubric_tag=get_content_rubric_tags(db, content_owner.id).get(rubric),
@@ -31872,7 +32173,7 @@ async def content_lab_create_draft(request: Request, db: Session = Depends(get_d
     remember_options(db, content_owner.id, "content_rubric", [rubric])
     db.commit()
     db.refresh(post)
-    return JSONResponse({"ok": True, "id": post.id, "title": post.title, "date": post.publish_date.isoformat()})
+    return JSONResponse({"ok": True, "id": post.id, "title": post.title, "date": post.publish_date.isoformat() if post.publish_date else None})
 
 
 @app.post("/my-calendar/content/lab/rubrics")
