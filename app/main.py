@@ -661,6 +661,7 @@ CONTENT_RUBRIC_HIDDEN_GROUP = "content_rubric_hidden"
 CONTENT_RECOMMENDATION_DISMISSED_GROUP = "content_recommendation_dismissed"
 CONTENT_PLAN_ACCESS_VERIFIED_GROUP = "content_plan_brfox_subscription_verified_at"
 CONTENT_AI_ASSISTANT_USAGE_GROUP = "content_ai_assistant_usage"
+CONTENT_MCP_TOKEN_HASH_GROUP = "content_mcp_token_hash"
 SMM_MANAGER_ROLE_GROUP = "profile_is_smm_manager"
 EVENT_ORGANIZER_ROLE_GROUP = "profile_is_event_organizer"
 CARD_GLOBAL_EDITOR_ROLE_GROUP = "profile_is_card_global_editor"
@@ -31318,6 +31319,12 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
         content_ai_assistant_remaining_today=int(content_ai_usage.get("remaining_today") or 0),
         content_ai_assistant_daily_limit=int(content_ai_usage.get("daily_limit") or CONTENT_AI_ASSISTANT_DAILY_LIMIT),
         content_ai_assistant_model=MISTRAL_FREE_MODEL,
+        content_mcp_configured=bool(
+            content_owner
+            and get_user_option_value(db, content_owner.id, CONTENT_MCP_TOKEN_HASH_GROUP)
+        ),
+        content_mcp_endpoint=f"{APP_BASE_URL}/mcp",
+        content_mcp_connection_url=str(request.session.pop("content_mcp_connection_url", "") or ""),
         month_weekday_labels=["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
     )
 
@@ -32129,6 +32136,213 @@ async def my_calendar_content_update(post_id: int, request: Request, db: Session
     else:
         add_flash(request, "Пост контент-плана обновлен.", "success")
     return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+
+def content_mcp_jsonrpc_result(request_id: Any, result: dict[str, Any]) -> JSONResponse:
+    return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+def content_mcp_jsonrpc_error(request_id: Any, code: int, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+    )
+
+
+def content_mcp_user(request: Request, db: Session) -> User | None:
+    authorization = str(request.headers.get("authorization") or "").strip()
+    token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+    if not token:
+        token = str(request.query_params.get("token") or "").strip()
+    if not token or len(token) > 256:
+        return None
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    option = db.execute(
+        select(UserOption).where(
+            UserOption.group == CONTENT_MCP_TOKEN_HASH_GROUP,
+            UserOption.value == token_hash,
+        )
+    ).scalar_one_or_none()
+    return db.get(User, option.user_id) if option else None
+
+
+def content_mcp_create_draft(db: Session, owner: User, arguments: dict[str, Any]) -> ContentPlanPost:
+    title = str(arguments.get("title") or "").strip()
+    if not title:
+        raise ValueError("Укажите название черновика.")
+    if len(title) > 255:
+        raise ValueError("Название должно быть не длиннее 255 символов.")
+    body = str(arguments.get("body") or "").strip()
+    if len(body) > 50_000:
+        raise ValueError("Текст черновика должен быть не длиннее 50 000 символов.")
+    rubric = str(arguments.get("rubric") or "Неизвестно").strip() or "Неизвестно"
+    if len(rubric) > 120:
+        raise ValueError("Название рубрики должно быть не длиннее 120 символов.")
+    raw_date = str(arguments.get("publish_date") or "").strip()
+    publish_date = parse_date(raw_date) if raw_date else None
+    if raw_date and not publish_date:
+        raise ValueError("Дата должна быть в формате ГГГГ-ММ-ДД.")
+    raw_time = str(arguments.get("publish_time") or "").strip()
+    publish_time = parse_time_hhmm(raw_time) if raw_time and publish_date else None
+    if raw_time and not publish_date:
+        raise ValueError("Время можно указать только вместе с датой публикации.")
+    if raw_time and not publish_time:
+        raise ValueError("Время должно быть в формате ЧЧ:ММ.")
+    raw_media_urls = arguments.get("media_urls") or []
+    if not isinstance(raw_media_urls, list):
+        raise ValueError("media_urls должен быть массивом ссылок.")
+    media_urls = []
+    for raw_url in raw_media_urls[:10]:
+        url = str(raw_url or "").strip()
+        if url.lower().startswith(("https://", "http://")):
+            media_urls.append(url[:2000])
+    clean_body = bleach.clean(
+        body,
+        tags=["b", "strong", "i", "em", "u", "s", "a", "br", "p", "ul", "ol", "li"],
+        attributes={"a": ["href"]},
+    )
+    post = ContentPlanPost(
+        user_id=owner.id,
+        title=title,
+        description=re.sub(r"<[^>]+>", " ", body)[:1000],
+        publish_date=publish_date,
+        publish_time=publish_time,
+        socials_json=[],
+        rubric=rubric,
+        rubric_tag=get_content_rubric_tags(db, owner.id).get(rubric),
+        status="draft",
+        telegram_body_html=clean_body,
+        telegram_photos_json=media_urls,
+    )
+    db.add(post)
+    remember_options(db, owner.id, "content_rubric", [rubric])
+    db.commit()
+    db.refresh(post)
+    return post
+
+
+@app.post("/my-calendar/content/lab/mcp-token")
+async def content_lab_create_mcp_token(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        add_flash(request, "Контент-план не выбран.", "error")
+        return content_calendar_redirect(request, user, form=form)
+    if content_owner.id != user.id:
+        add_flash(request, "MCP-коннектор может настраивать только владелец контент-плана.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    raw_token = f"cpmcp_{secrets.token_urlsafe(32)}"
+    set_user_option_value(
+        db,
+        content_owner.id,
+        CONTENT_MCP_TOKEN_HASH_GROUP,
+        hashlib.sha256(raw_token.encode("utf-8")).hexdigest(),
+    )
+    db.commit()
+    request.session["content_mcp_connection_url"] = f"{APP_BASE_URL}/mcp?token={quote(raw_token)}"
+    add_flash(request, "Новый MCP-токен создан. Скопируйте URL подключения сейчас.", "success")
+    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+
+@app.post("/my-calendar/content/lab/mcp-token/revoke")
+async def content_lab_revoke_mcp_token(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        add_flash(request, "Контент-план не выбран.", "error")
+        return content_calendar_redirect(request, user, form=form)
+    if content_owner.id != user.id:
+        add_flash(request, "MCP-коннектор может настраивать только владелец контент-плана.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    set_user_option_value(db, content_owner.id, CONTENT_MCP_TOKEN_HASH_GROUP, "")
+    db.commit()
+    add_flash(request, "Доступ MCP отозван.", "info")
+    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+
+@app.post("/mcp")
+async def content_mcp_endpoint(request: Request, db: Session = Depends(get_db)):
+    owner = content_mcp_user(request, db)
+    if not owner:
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Недействительный MCP-токен."}},
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        payload = await request.json()
+    except Exception:
+        return content_mcp_jsonrpc_error(None, -32700, "Некорректный JSON.")
+    if not isinstance(payload, dict):
+        return content_mcp_jsonrpc_error(None, -32600, "Некорректный JSON-RPC запрос.")
+    request_id = payload.get("id")
+    method = str(payload.get("method") or "")
+    if method == "initialize":
+        return content_mcp_jsonrpc_result(
+            request_id,
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "Cosplay Planner Content Warehouse", "version": "1.0.0"},
+            },
+        )
+    if method == "notifications/initialized":
+        return Response(status_code=202)
+    if method == "ping":
+        return content_mcp_jsonrpc_result(request_id, {})
+    if method == "tools/list":
+        return content_mcp_jsonrpc_result(
+            request_id,
+            {
+                "tools": [
+                    {
+                        "name": "create_content_draft",
+                        "description": "Добавляет черновик поста в Склад Лаборатории контента.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "Название черновика"},
+                                "body": {"type": "string", "description": "Текст поста; допустима простая HTML-разметка"},
+                                "rubric": {"type": "string", "description": "Рубрика поста"},
+                                "publish_date": {"type": "string", "format": "date", "description": "Необязательная дата ГГГГ-ММ-ДД"},
+                                "publish_time": {"type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "description": "Необязательное время ЧЧ:ММ"},
+                                "media_urls": {"type": "array", "maxItems": 10, "items": {"type": "string", "format": "uri"}},
+                            },
+                            "required": ["title", "body"],
+                            "additionalProperties": False,
+                        },
+                    }
+                ]
+            },
+        )
+    if method == "tools/call":
+        params = payload.get("params") or {}
+        if not isinstance(params, dict) or params.get("name") != "create_content_draft":
+            return content_mcp_jsonrpc_error(request_id, -32602, "Неизвестный MCP-инструмент.")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return content_mcp_jsonrpc_error(request_id, -32602, "Аргументы должны быть объектом.")
+        try:
+            post = content_mcp_create_draft(db, owner, arguments)
+        except ValueError as exc:
+            return content_mcp_jsonrpc_result(
+                request_id,
+                {"content": [{"type": "text", "text": str(exc)}], "isError": True},
+            )
+        return content_mcp_jsonrpc_result(
+            request_id,
+            {
+                "content": [{"type": "text", "text": f"Черновик «{post.title}» добавлен в Склад (ID {post.id})."}],
+                "structuredContent": {"ok": True, "id": post.id, "title": post.title},
+                "isError": False,
+            },
+        )
+    return content_mcp_jsonrpc_error(request_id, -32601, "Метод не найден.")
 
 
 @app.post("/my-calendar/content/lab/drafts")

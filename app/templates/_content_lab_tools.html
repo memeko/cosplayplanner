@@ -1,3 +1,44 @@
+  <details class="box content-lab-section calendar-spoiler" id="content-mcp-connector" {% if content_mcp_connection_url %}open{% endif %}>
+    <summary>MCP-коннектор для ИИ-инструментов</summary>
+    <div class="calendar-spoiler-body">
+      <p class="muted">
+        Подключите ChatGPT или другой MCP-клиент, чтобы он мог добавлять черновики постов прямо в Склад.
+        Коннектор предоставляет только инструмент создания черновика и не умеет публиковать или удалять посты.
+      </p>
+      <p><strong>Статус:</strong> {{ "подключение разрешено" if content_mcp_configured else "токен ещё не создан" }}</p>
+      {% if content_mcp_connection_url %}
+        <label class="top-offset">
+          URL подключения — будет показан только сейчас
+          <input type="text" value="{{ content_mcp_connection_url }}" readonly onclick="this.select()" />
+        </label>
+        <p class="muted">Скопируйте весь URL и добавьте его как удалённый MCP-сервер в стороннем ИИ-инструменте. Не передавайте ссылку другим людям.</p>
+      {% else %}
+        <label class="top-offset">
+          Адрес MCP-сервера
+          <input type="text" value="{{ content_mcp_endpoint }}" readonly onclick="this.select()" />
+        </label>
+      {% endif %}
+      {% if content_owner and content_owner.id == user.id %}
+        <div class="actions-inline top-offset">
+          <form method="post" action="/my-calendar/content/lab/mcp-token?{{ content_action_query }}">
+            <input type="hidden" name="content_scope" value="{{ content_scope }}" />
+            {% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+            <button type="submit" class="btn btn-accent">{{ "Перевыпустить токен" if content_mcp_configured else "Создать токен подключения" }}</button>
+          </form>
+          {% if content_mcp_configured %}
+            <form method="post" action="/my-calendar/content/lab/mcp-token/revoke?{{ content_action_query }}" onsubmit="return confirm('Отозвать доступ у всех подключённых ИИ-инструментов?');">
+              <input type="hidden" name="content_scope" value="{{ content_scope }}" />
+              {% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+              <button type="submit" class="btn">Отозвать доступ</button>
+            </form>
+          {% endif %}
+        </div>
+      {% else %}
+        <p class="muted top-offset">Настраивать MCP-коннектор может только владелец контент-плана.</p>
+      {% endif %}
+    </div>
+  </details>
+
   <details class="box content-lab-section calendar-spoiler" id="content-ai-assistant">
     <summary>ИИ-помощник</summary>
     <div class="calendar-spoiler-body">
