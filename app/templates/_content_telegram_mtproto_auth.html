@@ -15,15 +15,25 @@
         {% if telegram_settings.mtproto_connected %}
           <p class="muted">Подключено: {{ telegram_settings.mtproto_phone_masked }} · API {{ telegram_settings.mtproto_api_id_masked }}</p>
         {% endif %}
+        <details class="telegram-api-guide top-offset">
+          <summary><strong>Где взять API ID и API Hash</strong></summary>
+          <ol class="notes-list top-offset">
+            <li>Откройте <a href="https://my.telegram.org" target="_blank" rel="noreferrer">my.telegram.org</a> и войдите по номеру своего Telegram. Код входа придёт в приложение Telegram.</li>
+            <li>Выберите раздел <strong>API development tools</strong>. Можно сразу открыть <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">страницу приложений</a> после входа.</li>
+            <li>Если приложения ещё нет, заполните форму: <strong>App title</strong> — например, <code>Cosplay Planner</code>; <strong>Short name</strong> — например, <code>cosplayplanner</code>. Остальные поля можно заполнить произвольно.</li>
+            <li>После создания Telegram покажет <strong>App api_id</strong> — это число, и <strong>App api_hash</strong> — строка из 32 символов. Скопируйте их в поля ниже.</li>
+          </ol>
+          <p class="muted"><strong>Важно:</strong> API Hash — секрет. Не публикуйте его и не путайте с токеном бота от BotFather.</p>
+        </details>
         <form method="post" action="/my-calendar/content/telegram/mtproto/request-code" class="grid one-col top-offset">
           <input type="hidden" name="content_scope" value="{{ content_scope }}" />
           {% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
           <div class="grid three-col">
-            <label>API ID<input type="text" inputmode="numeric" name="mtproto_api_id" placeholder="12345678" />{% if telegram_settings.mtproto_api_id_masked %}<small class="muted">Сохранено: {{ telegram_settings.mtproto_api_id_masked }}</small>{% endif %}</label>
-            <label>API Hash<input type="password" name="mtproto_api_hash" placeholder="32 символа" />{% if telegram_settings.mtproto_api_hash_masked %}<small class="muted">Сохранено: {{ telegram_settings.mtproto_api_hash_masked }}</small>{% endif %}</label>
+            <label>API ID<input type="text" inputmode="numeric" name="mtproto_api_id" placeholder="12345678" /><small class="muted">Число из поля App api_id.</small>{% if telegram_settings.mtproto_api_id_masked %}<small class="muted">Сохранено: {{ telegram_settings.mtproto_api_id_masked }}</small>{% endif %}</label>
+            <label>API Hash<input type="password" name="mtproto_api_hash" placeholder="32 символа" /><small class="muted">Строка из поля App api_hash, не токен бота.</small>{% if telegram_settings.mtproto_api_hash_masked %}<small class="muted">Сохранено: {{ telegram_settings.mtproto_api_hash_masked }}</small>{% endif %}</label>
             <label>Номер Telegram<input type="tel" name="mtproto_phone" placeholder="+79991234567" required /></label>
           </div>
-          <small class="muted">API ID и API Hash создаются в разделе API Development Tools на <a href="https://my.telegram.org" target="_blank" rel="noreferrer">my.telegram.org</a>. Секреты и сессия хранятся в зашифрованном виде.</small>
+          <small class="muted">Секреты и Telegram-сессия хранятся в зашифрованном виде.</small>
           <div class="actions-inline"><button type="submit" class="btn btn-small">Получить код в Telegram</button></div>
         </form>
         {% if telegram_settings.mtproto_pending %}

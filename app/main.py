@@ -33226,7 +33226,11 @@ async def my_calendar_content_telegram_mtproto_request_code(request: Request, db
     except ValueError:
         api_id = 0
     if api_id <= 0 or not re.fullmatch(r"[A-Fa-f0-9]{32}", api_hash):
-        add_flash(request, "Укажите корректные api_id и api_hash из my.telegram.org.", "error")
+        add_flash(
+            request,
+            "Не удалось распознать API ID или API Hash. Откройте инструкцию «Где взять API ID и API Hash» в блоке статистики: API ID должен быть числом, а API Hash — строкой из 32 символов с my.telegram.org/apps.",
+            "error",
+        )
         return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
     if not phone:
         add_flash(request, "Укажите номер Telegram в международном формате, например +79991234567.", "error")
