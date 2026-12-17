@@ -32488,7 +32488,7 @@ def content_mcp_unsign_payload(token: str, purpose: str, max_age: int) -> dict[s
 
 
 def content_mcp_resource_metadata_url() -> str:
-    return f"{APP_BASE_URL}/.well-known/oauth-protected-resource"
+    return f"{APP_BASE_URL}/.well-known/oauth-protected-resource/mcp"
 
 
 def content_mcp_unauthorized_response() -> JSONResponse:
@@ -32592,6 +32592,7 @@ def content_mcp_authorization_server_metadata():
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": True,
             "client_id_metadata_document_supported": True,
             "token_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": [CONTENT_MCP_SCOPE, "offline_access"],
@@ -32688,7 +32689,7 @@ async def content_mcp_authorize_confirm(request: Request, db: Session = Depends(
         )
     )
     db.commit()
-    query = {"code": code}
+    query = {"code": code, "iss": APP_BASE_URL}
     if values["state"]:
         query["state"] = values["state"]
     return RedirectResponse(f"{values['redirect_uri']}?{urlencode(query)}", status_code=302)

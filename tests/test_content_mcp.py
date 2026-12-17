@@ -120,7 +120,10 @@ class ContentMcpTests(unittest.TestCase):
     def test_rejects_invalid_token(self) -> None:
         response = self.call({"jsonrpc": "2.0", "id": 3, "method": "ping"}, token="wrong")
         self.assertEqual(response.status_code, 401)
-        self.assertIn("resource_metadata=", response.headers["www-authenticate"])
+        self.assertIn(
+            f'resource_metadata="{APP_BASE_URL}/.well-known/oauth-protected-resource/mcp"',
+            response.headers["www-authenticate"],
+        )
 
     def test_oauth_discovery_and_access_token(self) -> None:
         resource_metadata = json.loads(content_mcp_protected_resource_metadata().body)
@@ -128,6 +131,7 @@ class ContentMcpTests(unittest.TestCase):
 
         self.assertEqual(resource_metadata["resource"], f"{APP_BASE_URL}/mcp")
         self.assertEqual(authorization_metadata["code_challenge_methods_supported"], ["S256"])
+        self.assertTrue(authorization_metadata["authorization_response_iss_parameter_supported"])
         self.assertIn("registration_endpoint", authorization_metadata)
         route_paths = {route.path for route in app.routes}
         self.assertIn("/.well-known/oauth-protected-resource/mcp", route_paths)
