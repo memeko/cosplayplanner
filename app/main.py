@@ -32581,6 +32581,7 @@ def content_mcp_protected_resource_metadata():
 
 
 @app.get("/.well-known/oauth-authorization-server")
+@app.get("/.well-known/oauth-authorization-server/mcp")
 def content_mcp_authorization_server_metadata():
     return JSONResponse(
         {

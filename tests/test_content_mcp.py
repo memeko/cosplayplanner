@@ -24,6 +24,7 @@ from app.main import (  # noqa: E402
     content_mcp_endpoint,
     content_mcp_protected_resource_metadata,
     content_mcp_sign_payload,
+    app,
 )
 from app.models import ContentPlanPost, User, UserOption  # noqa: E402
 
@@ -128,6 +129,9 @@ class ContentMcpTests(unittest.TestCase):
         self.assertEqual(resource_metadata["resource"], f"{APP_BASE_URL}/mcp")
         self.assertEqual(authorization_metadata["code_challenge_methods_supported"], ["S256"])
         self.assertIn("registration_endpoint", authorization_metadata)
+        route_paths = {route.path for route in app.routes}
+        self.assertIn("/.well-known/oauth-protected-resource/mcp", route_paths)
+        self.assertIn("/.well-known/oauth-authorization-server/mcp", route_paths)
 
         access_token = content_mcp_sign_payload(
             {
