@@ -637,6 +637,7 @@ CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP = "content_telegram_mtproto_session"
 CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP = "content_telegram_mtproto_code_hash"
 CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP = "content_telegram_mtproto_status"
 CONTENT_TGSTAT_TOKEN_GROUP = "content_tgstat_api_token"
+CONTENT_ANALYTICS_HIDDEN_CHANNEL_GROUP = "content_analytics_hidden_channel"
 CALDAV_URL_GROUP = "caldav_url"
 CALDAV_USERNAME_GROUP = "caldav_username"
 CALDAV_PASSWORD_GROUP = "caldav_password"
@@ -12188,21 +12189,76 @@ def content_temperature_for_posts(posts_count: int) -> dict[str, Any]:
     return {"key": "silent", "label": "Тишина", "icon": "○", "score": 5}
 
 
-def get_tgstat_channel_stat(channel_id: str, api_token: str) -> dict[str, Any] | None:
-    if not str(api_token or "").strip() or not str(channel_id or "").strip():
-        return None
+TGSTAT_ERROR_MESSAGES = {
+    "no_active_subscription": "У токена нет активной подписки TGStat Stat API.",
+    "quota_requests_reached": "Исчерпан месячный лимит запросов TGStat.",
+    "quota_channel_reached": "Исчерпан лимит уникальных каналов TGStat.",
+    "quota_foreign_channel": "На тарифе FREE канал не подтверждён как принадлежащий владельцу токена TGStat.",
+    "outdated_statistics": "TGStat обновляет устаревшие данные. Повторите запрос примерно через 15 минут.",
+    "wrong_channel_id": "TGStat не нашёл канал по переданному идентификатору.",
+}
+
+
+def tgstat_api_request(path: str, api_token: str, **params: str) -> tuple[Any | None, str]:
+    token = str(api_token or "").strip()
+    if not token:
+        return None, "Токен TGStat не указан."
     try:
         response = requests.get(
-            "https://api.tgstat.ru/channels/stat",
-            params={"token": str(api_token).strip(), "channelId": str(channel_id).strip()},
+            f"https://api.tgstat.ru/{path.lstrip('/')}",
+            params={"token": token, **params},
             timeout=10,
         )
-        response.raise_for_status()
         payload = response.json()
-    except (requests.RequestException, ValueError):
-        return None
-    stat = payload.get("response") if isinstance(payload, dict) and payload.get("status") == "ok" else None
-    return stat if isinstance(stat, dict) else None
+    except requests.RequestException as exc:
+        return None, f"Не удалось связаться с TGStat: {exc.__class__.__name__}."
+    except ValueError:
+        return None, "TGStat вернул ответ не в формате JSON."
+    if not isinstance(payload, dict):
+        return None, "TGStat вернул неожиданный формат ответа."
+    if payload.get("status") != "ok":
+        error_code = str(payload.get("error") or payload.get("message") or "unknown_error").strip()
+        return None, TGSTAT_ERROR_MESSAGES.get(error_code, f"Ошибка TGStat: {error_code}.")
+    return payload.get("response"), ""
+
+
+def get_tgstat_channel_stat(channel_id: str, api_token: str) -> tuple[dict[str, Any] | None, str]:
+    if not str(channel_id or "").strip():
+        return None, "Идентификатор канала не указан."
+    response, error = tgstat_api_request("channels/stat", api_token, channelId=str(channel_id).strip())
+    if error:
+        return None, error
+    if not isinstance(response, dict) or not any(
+        response.get(key) is not None
+        for key in ("participants_count", "avg_post_reach", "err_percent", "ci_index")
+    ):
+        return None, "TGStat ответил успешно, но не прислал показатели канала."
+    return response, ""
+
+
+def add_tgstat_channel(channel_id: str, api_token: str) -> tuple[str, str]:
+    try:
+        response = requests.post(
+            "https://api.tgstat.ru/channels/add",
+            json={"token": str(api_token).strip(), "channelName": str(channel_id).strip()},
+            timeout=10,
+        )
+        payload = response.json()
+    except requests.RequestException as exc:
+        return "", f"Не удалось связаться с TGStat: {exc.__class__.__name__}."
+    except ValueError:
+        return "", "TGStat вернул ответ не в формате JSON."
+    if not isinstance(payload, dict):
+        return "", "TGStat вернул неожиданный формат ответа."
+    status = str(payload.get("status") or "").strip()
+    error_code = str(payload.get("error") or "").strip()
+    if status in {"ok", "pending"}:
+        return status, ""
+    if error_code == "channel_already_exist":
+        return "exists", ""
+    if error_code == "wrong_channel_name":
+        return "", "TGStat не смог найти Telegram-канал по указанному имени."
+    return "", TGSTAT_ERROR_MESSAGES.get(error_code, f"Ошибка TGStat: {error_code or 'unknown_error'}.")
 
 
 def build_content_telegram_analytics(db: Session, content_owner: User | None) -> dict[str, Any]:
@@ -31569,6 +31625,19 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
                 db.commit()
         try:
             content_telegram_analytics = build_content_telegram_analytics(db, content_owner)
+            hidden_prefix = f"{content_owner.id}:"
+            hidden_channel_ids = {
+                value[len(hidden_prefix):]
+                for value in get_user_option_values(db, user.id, CONTENT_ANALYTICS_HIDDEN_CHANNEL_GROUP)
+                if value.startswith(hidden_prefix)
+            }
+            analytics_channels = list(content_telegram_analytics.get("channels") or [])
+            content_telegram_analytics["hidden_channels"] = [
+                channel for channel in analytics_channels if channel.get("chat_id") in hidden_channel_ids
+            ]
+            content_telegram_analytics["channels"] = [
+                channel for channel in analytics_channels if channel.get("chat_id") not in hidden_channel_ids
+            ]
         except Exception as exc:
             # Analytics is an optional enhancement and must never make the
             # entire calendar unavailable because Telegram returned an
@@ -33163,9 +33232,9 @@ async def content_lab_load_tgstat(request: Request, db: Session = Depends(get_db
     }
     if not channel_id or channel_id not in allowed_channel_ids:
         return JSONResponse({"detail": "Канал не найден в подключённых каналах."}, status_code=404)
-    stat = get_tgstat_channel_stat(channel_id, api_token)
+    stat, tgstat_error = get_tgstat_channel_stat(channel_id, api_token)
     if not stat:
-        return JSONResponse({"detail": "TGStat не вернул статистику канала."}, status_code=502)
+        return JSONResponse({"detail": tgstat_error or "TGStat не вернул статистику канала."}, status_code=502)
     return JSONResponse({
         "ok": True,
         "stat": {
@@ -33200,9 +33269,76 @@ async def content_lab_tgstat_settings(request: Request, db: Session = Depends(ge
     if not api_token or len(api_token) > 100:
         add_flash(request, "Укажите корректный токен TGStat.", "error")
         return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+    usage, usage_error = tgstat_api_request("usage/stat", api_token)
+    if usage_error:
+        add_flash(request, f"Токен TGStat не сохранён. {usage_error}", "error")
+        return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+    active_services = usage if isinstance(usage, list) else []
+    if not any("stat" in str(service.get("serviceKey") or "").lower() for service in active_services if isinstance(service, dict)):
+        add_flash(request, "Токен действителен, но активная подписка TGStat Stat API не найдена.", "error")
+        return content_lab_redirect(request, user, form=form, content_owner=content_owner)
     set_secret_user_option_value(db, content_owner.id, CONTENT_TGSTAT_TOKEN_GROUP, api_token)
     db.commit()
     add_flash(request, "Токен TGStat сохранён в зашифрованном виде.", "success")
+    return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+
+
+@app.post("/my-calendar/content/lab/tgstat/channels/add")
+async def content_lab_tgstat_add_channel(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "Требуется вход."}, status_code=401)
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return JSONResponse({"detail": "Контент-план не выбран."}, status_code=400)
+    api_token = get_secret_user_option_value(db, content_owner.id, CONTENT_TGSTAT_TOKEN_GROUP)
+    if not api_token:
+        return JSONResponse({"detail": "Сначала сохраните токен TGStat."}, status_code=503)
+    channel_id = normalize_telegram_target(str(form.get("channel_id", "")).strip())
+    allowed_channel_ids = {
+        normalize_telegram_target(str(channel.get("chat_id") or ""))
+        for channel in get_content_telegram_channels(db, content_owner.id)
+    }
+    if not channel_id or channel_id not in allowed_channel_ids:
+        return JSONResponse({"detail": "Канал не найден среди подключённых."}, status_code=404)
+    status, error = add_tgstat_channel(channel_id, api_token)
+    if error:
+        return JSONResponse({"detail": error}, status_code=502)
+    messages = {
+        "pending": "TGStat принял канал в очередь. Обработка может занять до 15 минут.",
+        "ok": "Канал добавлен в каталог TGStat.",
+        "exists": "Канал уже присутствует в каталоге TGStat.",
+    }
+    return JSONResponse({"ok": True, "status": status, "message": messages.get(status, "Запрос принят TGStat.")})
+
+
+@app.post("/my-calendar/content/lab/analytics/channels/visibility")
+async def content_lab_channel_visibility(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return owner_redirect or content_lab_redirect(request, user, form=form)
+    channel_id = normalize_telegram_target(str(form.get("channel_id", "")).strip())
+    available_channel_ids = {
+        normalize_telegram_target(str(channel.get("chat_id") or ""))
+        for channel in get_content_telegram_channels(db, content_owner.id)
+    }
+    if not channel_id or channel_id not in available_channel_ids:
+        add_flash(request, "Канал не найден среди подключённых.", "error")
+        return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+    stored_value = f"{content_owner.id}:{channel_id}"
+    if str(form.get("action", "hide")).strip() == "show":
+        remove_user_option_value(db, user.id, CONTENT_ANALYTICS_HIDDEN_CHANNEL_GROUP, stored_value)
+        message = "Канал снова показан в статистике."
+    else:
+        remember_options(db, user.id, CONTENT_ANALYTICS_HIDDEN_CHANNEL_GROUP, [stored_value])
+        message = "Канал скрыт из статистики."
+    db.commit()
+    add_flash(request, message, "success")
     return content_lab_redirect(request, user, form=form, content_owner=content_owner)
 
 

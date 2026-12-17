@@ -1286,12 +1286,28 @@
       lab.querySelectorAll('[data-channel-tab]').forEach((item) => { item.classList.toggle('is-active', item === tab); item.setAttribute('aria-selected', item === tab ? 'true' : 'false'); });
       lab.querySelectorAll('[data-channel-panel]').forEach((panel) => { panel.hidden = panel.dataset.channelPanel !== tab.dataset.channelTab; });
     }));
+    lab.querySelectorAll('[data-add-tgstat-channel]').forEach((button) => button.addEventListener('click', async () => {
+      const panel = button.closest('[data-channel-panel]');
+      const result = panel?.querySelector('[data-tgstat-result]');
+      const status = result?.querySelector('[data-tgstat-status]');
+      if (!result || !status) return;
+      result.hidden = false; result.removeAttribute('hidden'); status.textContent = 'Отправляю канал в TGStat…'; button.disabled = true;
+      const body = new FormData(); body.set('channel_id', button.dataset.channelId); body.set('content_scope', '{{ content_scope }}');
+      {% if content_owner_id %}body.set('content_owner_id', '{{ content_owner_id }}');{% endif %}
+      try {
+        const response = await fetch('/my-calendar/content/lab/tgstat/channels/add', {method:'POST', body});
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || 'TGStat не принял канал.');
+        status.textContent = `${payload.message} Добавление в каталог не подтверждает владение каналом.`;
+      } catch (error) { status.textContent = error.message; }
+      finally { button.disabled = false; }
+    }));
     lab.querySelectorAll('[data-load-tgstat]').forEach((button) => button.addEventListener('click', async () => {
       const panel = button.closest('[data-channel-panel]');
       const result = panel?.querySelector('[data-tgstat-result]');
       const status = result?.querySelector('[data-tgstat-status]');
       if (!result || !status) return;
-      result.hidden = false; status.textContent = 'Запрашиваю TGStat…'; button.disabled = true;
+      result.hidden = false; result.removeAttribute('hidden'); status.textContent = 'Запрашиваю TGStat…'; button.disabled = true;
       const body = new FormData(); body.set('channel_id', button.dataset.channelId); body.set('content_scope', '{{ content_scope }}');
       {% if content_owner_id %}body.set('content_owner_id', '{{ content_owner_id }}');{% endif %}
       try {
@@ -1300,7 +1316,10 @@
         if (!response.ok) throw new Error(payload.detail || 'TGStat не вернул данные.');
         Object.entries(payload.stat || {}).forEach(([key, value]) => {
           const field = result.querySelector(`[data-tgstat-field="${key}"]`);
-          if (field) field.textContent = value == null ? '—' : `${value}${key === 'err_percent' ? '%' : ''}`;
+          const formatted = value == null ? 'Нет данных' : `${value}${key === 'err_percent' ? '%' : ''}`;
+          if (field) field.textContent = formatted;
+          const primaryField = panel.querySelector(`[data-tgstat-primary-field="${key}"]`);
+          if (primaryField && value != null) primaryField.textContent = formatted;
         });
         status.textContent = 'Получено по ручному запросу из TGStat.';
       } catch (error) { status.textContent = error.message; }

@@ -13,38 +13,47 @@
       <p>Ритм и вовлечение за последние 7 дней. Нажмите, чтобы свернуть.</p>
     </summary>
     <div class="content-analytics-body">
+    {% set analytics = content_telegram_analytics %}
     {% if content_telegram_analytics.enabled %}
-      {% set analytics = content_telegram_analytics %}
+      {% if analytics.channels %}
       <div class="content-channel-tabs" role="tablist" aria-label="Telegram-каналы">
         {% for channel in analytics.channels %}<button type="button" role="tab" class="btn btn-small{% if loop.first %} is-active{% endif %}" data-channel-tab="channel-{{ loop.index }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ channel.title }}</button>{% endfor %}
       </div>
       {% for channel in analytics.channels %}
       <section class="content-channel-panel" data-channel-panel="channel-{{ loop.index }}"{% if not loop.first %} hidden{% endif %}>
-        <div class="content-channel-panel-head"><div><strong>{{ channel.title }}</strong><small>{{ channel.chat_id }}</small></div><button type="button" class="btn btn-small" data-load-tgstat data-channel-id="{{ channel.chat_id }}"{% if not analytics.tgstat_enabled %} disabled title="Владелец контент-плана ещё не подключил TGStat"{% endif %}>Обновить из TGStat</button></div>
+        <div class="content-channel-panel-head"><div><strong>{{ channel.title }}</strong><small>{{ channel.chat_id }}</small></div><div class="content-channel-actions"><button type="button" class="btn btn-small" data-add-tgstat-channel data-channel-id="{{ channel.chat_id }}"{% if not analytics.tgstat_enabled %} disabled title="Сначала сохраните токен TGStat"{% endif %}>Добавить в TGStat</button><button type="button" class="btn btn-small" data-load-tgstat data-channel-id="{{ channel.chat_id }}"{% if not analytics.tgstat_enabled %} disabled title="Владелец контент-плана ещё не подключил TGStat"{% endif %}>Обновить из TGStat</button><form method="post" action="/my-calendar/content/lab/analytics/channels/visibility"><input type="hidden" name="content_scope" value="{{ content_scope }}" />{% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}<input type="hidden" name="channel_id" value="{{ channel.chat_id }}" /><button class="btn btn-small" type="submit" name="action" value="hide">Скрыть статистику</button></form></div></div>
         <div class="content-analytics-grid">
           <article class="content-analytics-card content-temperature is-{{ channel.temperature.key }}"><div class="content-analytics-card-head"><span>Градус</span><span>{{ channel.temperature.icon }}</span></div><strong>{{ channel.temperature.label }}</strong><p>{{ channel.posts_count }} публикаций за 7 дней</p></article>
-          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>Подписчики</span></div><strong>{{ channel.subscribers_count if channel.subscribers_count is not none else '—' }}</strong><p>Последнее доступное значение Telegram</p></article>
+          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>Подписчики</span></div><strong data-tgstat-primary-field="participants_count">{{ channel.subscribers_count if channel.subscribers_count is not none else '—' }}</strong><p>Telegram; после ручного запроса — TGStat</p></article>
           <article class="content-analytics-card"><div class="content-analytics-card-head"><span>LoveRate</span></div><strong>{{ '%.2f'|format(channel.love_rate) ~ '%' if channel.love_rate is not none else '—' }}</strong><p>Реакции к подписчикам</p></article>
           <article class="content-analytics-card"><div class="content-analytics-card-head"><span>ViewRate</span></div><strong>{{ '%.1f'|format(channel.view_rate) ~ '%' if channel.view_rate is not none else '—' }}</strong><p>Просмотры к подписчикам</p></article>
           <article class="content-analytics-card"><div class="content-analytics-card-head"><span>ForwardRate</span></div><strong>{{ '%.2f'|format(channel.forward_rate) ~ '%' if channel.forward_rate is not none else '—' }}</strong><p>Пересылки к просмотрам</p></article>
           <article class="content-analytics-card"><div class="content-analytics-card-head"><span>CommentRate</span></div><strong>{{ '%.2f'|format(channel.comment_rate) ~ '%' if channel.comment_rate is not none else '—' }}</strong><p>Комментарии к просмотрам</p></article>
         </div>
-        <div class="tgstat-result" data-tgstat-result hidden><p class="muted" data-tgstat-status></p><dl><div><dt>Подписчики</dt><dd data-tgstat-field="participants_count">—</dd></div><div><dt>Средний охват</dt><dd data-tgstat-field="avg_post_reach">—</dd></div><div><dt>ERR</dt><dd data-tgstat-field="err_percent">—</dd></div><div><dt>Индекс цитирования</dt><dd data-tgstat-field="ci_index">—</dd></div><div><dt>Упоминания</dt><dd data-tgstat-field="mentions_count">—</dd></div><div><dt>Репосты</dt><dd data-tgstat-field="forwards_count">—</dd></div></dl></div>
+        <div class="tgstat-result" data-tgstat-result hidden><p class="muted" data-tgstat-status></p><div class="tgstat-live-grid"><article><span>Подписчики</span><strong data-tgstat-field="participants_count">—</strong></article><article><span>Средний охват</span><strong data-tgstat-field="avg_post_reach">—</strong></article><article><span>ERR</span><strong data-tgstat-field="err_percent">—</strong></article><article><span>Индекс цитирования</span><strong data-tgstat-field="ci_index">—</strong></article><article><span>Упоминания</span><strong data-tgstat-field="mentions_count">—</strong></article><article><span>Репосты</span><strong data-tgstat-field="forwards_count">—</strong></article></div></div>
       </section>
       {% endfor %}
+      {% else %}<div class="content-lab-empty">Все подключённые каналы скрыты из статистики. Вернуть их можно в настройках API ниже.</div>{% endif %}
       <p class="content-analytics-note">TGStat вызывается только вручную кнопкой выбранного канала. Автоматических запросов к Stat API нет.</p>
-      {% if content_can_manage_connections %}
-      <form method="post" action="/my-calendar/content/lab/tgstat/settings" class="tgstat-settings">
-        <input type="hidden" name="content_scope" value="{{ content_scope }}" />{% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
-        <label>Токен TGStat Stat API<input type="password" name="tgstat_api_token" autocomplete="new-password" placeholder="{% if analytics.tgstat_enabled %}Токен уже подключён — введите новый для замены{% else %}Вставьте персональный токен TGStat{% endif %}" /></label>
-        <button class="btn btn-small" type="submit" name="action" value="save">{{ 'Заменить токен' if analytics.tgstat_enabled else 'Подключить TGStat' }}</button>
-        {% if analytics.tgstat_enabled %}<button class="btn btn-small" type="submit" name="action" value="disconnect">Отключить</button>{% endif %}
-      </form>
-      {% elif analytics.tgstat_enabled %}<p class="content-analytics-note">TGStat подключён владельцем контент-плана.</p>{% endif %}
     {% else %}
       <div class="content-lab-empty">{{ content_telegram_analytics.error }}</div>
     {% endif %}
-    {% include "_content_telegram_mtproto_auth.html" %}
+    <details class="analytics-api-settings">
+      <summary>Токены и настройки API</summary>
+      <div class="analytics-api-settings-body">
+        {% if content_can_manage_connections %}
+        <form method="post" action="/my-calendar/content/lab/tgstat/settings" class="tgstat-settings">
+          <input type="hidden" name="content_scope" value="{{ content_scope }}" />{% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+          <label>Токен TGStat Stat API<input type="password" name="tgstat_api_token" autocomplete="new-password" placeholder="{% if analytics.tgstat_enabled %}Токен уже подключён — введите новый для замены{% else %}Вставьте персональный токен TGStat{% endif %}" /></label>
+          <button class="btn btn-small" type="submit" name="action" value="save">{{ 'Заменить токен' if analytics.tgstat_enabled else 'Сохранить токен' }}</button>
+          {% if analytics.tgstat_enabled %}<button class="btn btn-small" type="submit" name="action" value="disconnect">Отключить</button>{% endif %}
+        </form>
+        <div class="tgstat-ownership-note"><strong>Важно для тарифа FREE</strong><p>Сохранение API-токена не привязывает канал к аккаунту TGStat: Stat API не предоставляет метода подтверждения владельца. Сначала откройте канал на TGStat, выберите «Это ваш канал? Подтвердить» и добавьте <a href="https://t.me/tg_analytics_bot" target="_blank" rel="noreferrer">@tg_analytics_bot</a> администратором с правом добавления участников. После подтверждения вернитесь сюда и нажмите «Обновить из TGStat».</p><a class="btn btn-small" href="https://tgstat.ru/" target="_blank" rel="noreferrer">Открыть TGStat</a></div>
+        {% elif analytics.tgstat_enabled %}<p class="content-analytics-note">TGStat подключён владельцем контент-плана.</p>{% endif %}
+        {% if analytics.hidden_channels %}<div class="hidden-analytics-channels"><strong>Скрытые каналы</strong>{% for channel in analytics.hidden_channels %}<form method="post" action="/my-calendar/content/lab/analytics/channels/visibility"><input type="hidden" name="content_scope" value="{{ content_scope }}" />{% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}<input type="hidden" name="channel_id" value="{{ channel.chat_id }}" /><span>{{ channel.title }} <small>{{ channel.chat_id }}</small></span><button class="btn btn-small" type="submit" name="action" value="show">Показывать</button></form>{% endfor %}</div>{% endif %}
+        {% include "_content_telegram_mtproto_auth.html" %}
+      </div>
+    </details>
     </div>
   </details>
 
