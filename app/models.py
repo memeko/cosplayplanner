@@ -937,6 +937,15 @@ class ContentPlanPost(Base):
     user = relationship("User", back_populates="content_plan_posts", foreign_keys=[user_id])
 
 
+class ContentMatrix(Base):
+    __tablename__ = "content_matrices"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    matrix_json = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class ContentChannelPost(Base):
     __tablename__ = "content_channel_posts"
 

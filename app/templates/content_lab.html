@@ -7,61 +7,46 @@
     <button class="btn btn-accent" type="button" data-lab-open-draft>+ Новый черновик</button>
   </header>
 
-  <section class="box content-lab-section content-analytics" aria-labelledby="content-analytics-title">
-    <div class="content-lab-section-head">
+  <details class="box content-lab-section content-analytics" open>
+    <summary class="content-lab-section-head">
       <div><span class="content-lab-index">01</span><h3 id="content-analytics-title">Аналитика Telegram-канала</h3></div>
-      <p>Ритм и вовлечение за последние 7 дней по данным подключённого канала.</p>
-    </div>
+      <p>Ритм и вовлечение за последние 7 дней. Нажмите, чтобы свернуть.</p>
+    </summary>
+    <div class="content-analytics-body">
     {% if content_telegram_analytics.enabled %}
       {% set analytics = content_telegram_analytics %}
-      <div class="content-analytics-grid">
-        <article class="content-analytics-card content-temperature is-{{ analytics.temperature.key }}">
-          <div class="content-analytics-card-head"><span>Градус</span><span class="content-temperature-icon">{{ analytics.temperature.icon }}</span></div>
-          <strong>{{ analytics.temperature.label }}</strong>
-          <p>{{ analytics.posts_count }} {{ 'публикация' if analytics.posts_count == 1 else 'публикации' if analytics.posts_count in [2,3,4] else 'публикаций' }} за 7 дней</p>
-          <div class="content-temperature-scale" aria-label="Градус активности: {{ analytics.temperature.score }} из 100"><i style="--temperature-score:{{ analytics.temperature.score }}%"></i></div>
-          <small>0 — тишина · 1–3 — прохладно · 4–9 — комфортно · 10+ — горячо</small>
-        </article>
-        <article class="content-analytics-card">
-          <div class="content-analytics-card-head"><span>LoveRate</span><span>♥</span></div>
-          {% if analytics.love_rate is not none %}<strong>{{ '%.2f'|format(analytics.love_rate) }}%</strong><p>Среднее число реакций к подписчикам</p>{% else %}<strong>—</strong><p>Реакции или число подписчиков пока недоступны</p>{% endif %}
-        </article>
-        <article class="content-analytics-card">
-          <div class="content-analytics-card-head"><span>ViewRate</span><span>◉</span></div>
-          {% if analytics.view_rate is not none %}<strong>{{ '%.1f'|format(analytics.view_rate) }}%</strong><p>Средние просмотры к подписчикам</p>{% else %}<strong>—</strong><p>Просмотры или число подписчиков пока недоступны</p>{% endif %}
-        </article>
-        <article class="content-analytics-card">
-          <div class="content-analytics-card-head"><span>Реакции / просмотры</span><span>↗</span></div>
-          {% if analytics.reaction_view_rate is not none %}<strong>{{ '%.2f'|format(analytics.reaction_view_rate) }}%</strong><p>Доля просмотров, завершившихся реакцией</p>{% else %}<strong>—</strong><p>Нужны данные о просмотрах и реакциях</p>{% endif %}
-        </article>
-        <article class="content-analytics-card">
-          <div class="content-analytics-card-head"><span>ForwardRate</span><span>↗</span></div>
-          {% if analytics.forward_rate is not none %}<strong>{{ '%.2f'|format(analytics.forward_rate) }}%</strong><p>Пересылки относительно просмотров</p>{% else %}<strong>—</strong><p>Данные о пересылках пока недоступны</p>{% endif %}
-        </article>
-        <article class="content-analytics-card">
-          <div class="content-analytics-card-head"><span>CommentRate</span><span>◌</span></div>
-          {% if analytics.comment_rate is not none %}<strong>{{ '%.2f'|format(analytics.comment_rate) }}%</strong><p>Комментарии относительно просмотров</p>{% else %}<strong>—</strong><p>Данные о комментариях пока недоступны</p>{% endif %}
-        </article>
+      <div class="content-channel-tabs" role="tablist" aria-label="Telegram-каналы">
+        {% for channel in analytics.channels %}<button type="button" role="tab" class="btn btn-small{% if loop.first %} is-active{% endif %}" data-channel-tab="channel-{{ loop.index }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ channel.title }}</button>{% endfor %}
       </div>
-      <div class="content-channel-analytics">
-        {% for channel in analytics.channels %}
-        <article class="content-channel-analytics-row">
-          <div><strong>{{ channel.title }}</strong><small>{{ channel.chat_id }}</small></div>
-          <dl>
-            <div><dt>Посты</dt><dd>{{ channel.posts_count }}</dd></div>
-            <div><dt>Подписчики</dt><dd>{{ channel.subscribers_count if channel.subscribers_count is not none else '—' }}</dd></div>
-            <div><dt>Ср. просмотры</dt><dd>{{ channel.average_views|round|int if channel.average_views is not none else '—' }}</dd></div>
-            <div><dt>Ср. реакции</dt><dd>{{ '%.1f'|format(channel.average_reactions) if channel.average_reactions is not none else '—' }}</dd></div>
-          </dl>
-        </article>
-        {% endfor %}
-      </div>
-      <p class="content-analytics-note">LoveRate = среднее число реакций на пост ÷ число подписчиков × 100. Telegram отдаёт статистику не для всех каналов и постов; недоступные значения отмечены тире.</p>
+      {% for channel in analytics.channels %}
+      <section class="content-channel-panel" data-channel-panel="channel-{{ loop.index }}"{% if not loop.first %} hidden{% endif %}>
+        <div class="content-channel-panel-head"><div><strong>{{ channel.title }}</strong><small>{{ channel.chat_id }}</small></div><button type="button" class="btn btn-small" data-load-tgstat data-channel-id="{{ channel.chat_id }}"{% if not analytics.tgstat_enabled %} disabled title="Владелец контент-плана ещё не подключил TGStat"{% endif %}>Обновить из TGStat</button></div>
+        <div class="content-analytics-grid">
+          <article class="content-analytics-card content-temperature is-{{ channel.temperature.key }}"><div class="content-analytics-card-head"><span>Градус</span><span>{{ channel.temperature.icon }}</span></div><strong>{{ channel.temperature.label }}</strong><p>{{ channel.posts_count }} публикаций за 7 дней</p></article>
+          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>Подписчики</span></div><strong>{{ channel.subscribers_count if channel.subscribers_count is not none else '—' }}</strong><p>Последнее доступное значение Telegram</p></article>
+          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>LoveRate</span></div><strong>{{ '%.2f'|format(channel.love_rate) ~ '%' if channel.love_rate is not none else '—' }}</strong><p>Реакции к подписчикам</p></article>
+          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>ViewRate</span></div><strong>{{ '%.1f'|format(channel.view_rate) ~ '%' if channel.view_rate is not none else '—' }}</strong><p>Просмотры к подписчикам</p></article>
+          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>ForwardRate</span></div><strong>{{ '%.2f'|format(channel.forward_rate) ~ '%' if channel.forward_rate is not none else '—' }}</strong><p>Пересылки к просмотрам</p></article>
+          <article class="content-analytics-card"><div class="content-analytics-card-head"><span>CommentRate</span></div><strong>{{ '%.2f'|format(channel.comment_rate) ~ '%' if channel.comment_rate is not none else '—' }}</strong><p>Комментарии к просмотрам</p></article>
+        </div>
+        <div class="tgstat-result" data-tgstat-result hidden><p class="muted" data-tgstat-status></p><dl><div><dt>Подписчики</dt><dd data-tgstat-field="participants_count">—</dd></div><div><dt>Средний охват</dt><dd data-tgstat-field="avg_post_reach">—</dd></div><div><dt>ERR</dt><dd data-tgstat-field="err_percent">—</dd></div><div><dt>Индекс цитирования</dt><dd data-tgstat-field="ci_index">—</dd></div><div><dt>Упоминания</dt><dd data-tgstat-field="mentions_count">—</dd></div><div><dt>Репосты</dt><dd data-tgstat-field="forwards_count">—</dd></div></dl></div>
+      </section>
+      {% endfor %}
+      <p class="content-analytics-note">TGStat вызывается только вручную кнопкой выбранного канала. Автоматических запросов к Stat API нет.</p>
+      {% if content_can_manage_connections %}
+      <form method="post" action="/my-calendar/content/lab/tgstat/settings" class="tgstat-settings">
+        <input type="hidden" name="content_scope" value="{{ content_scope }}" />{% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+        <label>Токен TGStat Stat API<input type="password" name="tgstat_api_token" autocomplete="new-password" placeholder="{% if analytics.tgstat_enabled %}Токен уже подключён — введите новый для замены{% else %}Вставьте персональный токен TGStat{% endif %}" /></label>
+        <button class="btn btn-small" type="submit" name="action" value="save">{{ 'Заменить токен' if analytics.tgstat_enabled else 'Подключить TGStat' }}</button>
+        {% if analytics.tgstat_enabled %}<button class="btn btn-small" type="submit" name="action" value="disconnect">Отключить</button>{% endif %}
+      </form>
+      {% elif analytics.tgstat_enabled %}<p class="content-analytics-note">TGStat подключён владельцем контент-плана.</p>{% endif %}
     {% else %}
       <div class="content-lab-empty">{{ content_telegram_analytics.error }}</div>
     {% endif %}
     {% include "_content_telegram_mtproto_auth.html" %}
-  </section>
+    </div>
+  </details>
 
   <section class="content-lab-tools" aria-label="Инструменты лаборатории">
     <div class="content-lab-section-head">
@@ -112,11 +97,11 @@
     <div class="content-matrix-wrap">
       <div class="content-matrix" role="grid" aria-label="Матрица контента на неделю">
         {% for day in content_lab_week_days[:7] %}
-          <div class="content-matrix-day" role="columnheader"><strong>{{ day.label }}</strong><small>{{ day.date.strftime('%d.%m') }}</small></div>
+          <div class="content-matrix-day" role="columnheader"><strong>{{ day.label }}</strong></div>
         {% endfor %}
         {% for period in ['Утро','День','Вечер'] %}
           {% for day in content_lab_week_days[:7] %}
-            <div class="content-matrix-cell" data-matrix-cell="{{ day.date.isoformat() }}-{{ period }}" data-period="{{ period }}" tabindex="0"><span>{{ period }}</span><div class="content-matrix-items"></div></div>
+            <div class="content-matrix-cell" data-matrix-cell="weekday-{{ day.date.weekday() }}-{{ period }}" data-period="{{ period }}" tabindex="0"><span>{{ period }}</span><div class="content-matrix-items"></div></div>
           {% endfor %}
         {% endfor %}
       </div>

@@ -89,6 +89,7 @@ from .models import (
     CommunityQuestionComment,
     CommunityStudio,
     CommunityStudioComment,
+    ContentMatrix,
     ContentPlanPost,
     ContentChannelPost,
     Cosplay2ApplicationState,
@@ -635,6 +636,7 @@ CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP = "content_telegram_mtproto_phone"
 CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP = "content_telegram_mtproto_session"
 CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP = "content_telegram_mtproto_code_hash"
 CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP = "content_telegram_mtproto_status"
+CONTENT_TGSTAT_TOKEN_GROUP = "content_tgstat_api_token"
 CALDAV_URL_GROUP = "caldav_url"
 CALDAV_USERNAME_GROUP = "caldav_username"
 CALDAV_PASSWORD_GROUP = "caldav_password"
@@ -12186,6 +12188,23 @@ def content_temperature_for_posts(posts_count: int) -> dict[str, Any]:
     return {"key": "silent", "label": "Тишина", "icon": "○", "score": 5}
 
 
+def get_tgstat_channel_stat(channel_id: str, api_token: str) -> dict[str, Any] | None:
+    if not str(api_token or "").strip() or not str(channel_id or "").strip():
+        return None
+    try:
+        response = requests.get(
+            "https://api.tgstat.ru/channels/stat",
+            params={"token": str(api_token).strip(), "channelId": str(channel_id).strip()},
+            timeout=10,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return None
+    stat = payload.get("response") if isinstance(payload, dict) and payload.get("status") == "ok" else None
+    return stat if isinstance(stat, dict) else None
+
+
 def build_content_telegram_analytics(db: Session, content_owner: User | None) -> dict[str, Any]:
     analytics: dict[str, Any] = {
         "enabled": False,
@@ -12201,6 +12220,7 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
         "comment_rate": None,
         "average_views": None,
         "average_reactions": None,
+        "tgstat_enabled": False,
     }
     if not content_owner:
         analytics["error"] = "Контент-план не выбран."
@@ -12215,6 +12235,7 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
         return analytics
 
     analytics["enabled"] = True
+    analytics["tgstat_enabled"] = bool(get_secret_user_option_value(db, user_id, CONTENT_TGSTAT_TOKEN_GROUP))
     period_start = datetime.utcnow() - timedelta(days=7)
     rows = db.execute(
         select(ContentChannelPost)
@@ -31524,7 +31545,28 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
         editing_content_post_copost_user = content_post_shared_partner_user(db, editing_content_post)
 
     content_telegram_analytics = build_content_telegram_analytics(db, None)
-    if active_view == CALENDAR_VIEW_CONTENT and content_section == "lab":
+    content_matrix: dict[str, list[dict[str, str]]] = {}
+    if active_view == CALENDAR_VIEW_CONTENT and content_section == "lab" and content_owner:
+        matrix_row = db.execute(
+            select(ContentMatrix).where(ContentMatrix.user_id == content_owner.id)
+        ).scalar_one_or_none()
+        if matrix_row and isinstance(matrix_row.matrix_json, dict):
+            migrated_matrix: dict[str, list[dict[str, str]]] = {}
+            for key, items in matrix_row.matrix_json.items():
+                match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})-(Утро|День|Вечер)", str(key))
+                if match:
+                    key_date = parse_date(match.group(1))
+                    stable_key = f"weekday-{key_date.weekday()}-{match.group(2)}" if key_date else str(key)
+                else:
+                    stable_key = str(key)
+                target_items = migrated_matrix.setdefault(stable_key, [])
+                for item in items if isinstance(items, list) else []:
+                    if item not in target_items:
+                        target_items.append(item)
+            content_matrix = migrated_matrix
+            if content_matrix != matrix_row.matrix_json:
+                matrix_row.matrix_json = content_matrix
+                db.commit()
         try:
             content_telegram_analytics = build_content_telegram_analytics(db, content_owner)
         except Exception as exc:
@@ -31559,6 +31601,7 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
         content_rubric_colors=rubric_colors,
         content_rubric_tags=rubric_tags,
         content_lab_week_days=lab_week_days,
+        content_matrix=content_matrix,
         content_lab_drafts=[post for post in content_posts if normalize_content_status(post.status) != "published"],
         content_telegram_analytics=content_telegram_analytics,
         content_form=get_content_plan_form_values(
@@ -33060,6 +33103,107 @@ async def content_lab_save_rubric(request: Request, db: Session = Depends(get_db
     remove_user_option_value(db, content_owner.id, CONTENT_RUBRIC_HIDDEN_GROUP, rubric)
     db.commit()
     return JSONResponse({"ok": True, "rubric": rubric, "tag": tag})
+
+
+@app.post("/my-calendar/content/lab/matrix")
+async def content_lab_save_matrix(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "Требуется вход."}, status_code=401)
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return JSONResponse({"detail": "Контент-план не выбран."}, status_code=400)
+    try:
+        payload = json.loads(str(form.get("matrix", "{}")))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return JSONResponse({"detail": "Матрица имеет неверный формат."}, status_code=400)
+    if not isinstance(payload, dict) or len(payload) > 500:
+        return JSONResponse({"detail": "Матрица слишком велика."}, status_code=400)
+    normalized: dict[str, list[dict[str, str]]] = {}
+    for cell_key, raw_items in payload.items():
+        if not isinstance(cell_key, str) or not re.fullmatch(r"weekday-[0-6]-(Утро|День|Вечер)", cell_key) or not isinstance(raw_items, list) or len(raw_items) > 10:
+            return JSONResponse({"detail": "Матрица содержит неверные данные."}, status_code=400)
+        items: list[dict[str, str]] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                return JSONResponse({"detail": "Матрица содержит неверный элемент."}, status_code=400)
+            value = str(raw_item.get("value", "")).strip()[:120]
+            item_type = str(raw_item.get("type", "format")).strip()
+            color = str(raw_item.get("color", "")).strip()[:32]
+            if value and item_type in {"rubric", "format", "social"}:
+                items.append({"value": value, "type": item_type, "color": color})
+        if items:
+            normalized[cell_key] = items
+    row = db.execute(select(ContentMatrix).where(ContentMatrix.user_id == content_owner.id)).scalar_one_or_none()
+    if row:
+        row.matrix_json = normalized
+    else:
+        db.add(ContentMatrix(user_id=content_owner.id, matrix_json=normalized))
+    db.commit()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/my-calendar/content/lab/tgstat")
+async def content_lab_load_tgstat(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return JSONResponse({"detail": "Требуется вход."}, status_code=401)
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return JSONResponse({"detail": "Контент-план не выбран."}, status_code=400)
+    api_token = get_secret_user_option_value(db, content_owner.id, CONTENT_TGSTAT_TOKEN_GROUP)
+    if not api_token:
+        return JSONResponse({"detail": "Владелец контент-плана ещё не подключил TGStat."}, status_code=503)
+    channel_id = normalize_telegram_target(str(form.get("channel_id", "")).strip())
+    allowed_channel_ids = {
+        normalize_telegram_target(str(channel.get("chat_id") or ""))
+        for channel in get_content_telegram_channels(db, content_owner.id)
+    }
+    if not channel_id or channel_id not in allowed_channel_ids:
+        return JSONResponse({"detail": "Канал не найден в подключённых каналах."}, status_code=404)
+    stat = get_tgstat_channel_stat(channel_id, api_token)
+    if not stat:
+        return JSONResponse({"detail": "TGStat не вернул статистику канала."}, status_code=502)
+    return JSONResponse({
+        "ok": True,
+        "stat": {
+            "participants_count": stat.get("participants_count"),
+            "avg_post_reach": stat.get("avg_post_reach"),
+            "err_percent": stat.get("err_percent"),
+            "ci_index": stat.get("ci_index"),
+            "mentions_count": stat.get("mentions_count"),
+            "forwards_count": stat.get("forwards_count"),
+        },
+    })
+
+
+@app.post("/my-calendar/content/lab/tgstat/settings")
+async def content_lab_tgstat_settings(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return owner_redirect or content_lab_redirect(request, user, form=form)
+    if not content_connections_editable(user, content_owner):
+        add_flash(request, "Токен TGStat может менять только владелец контент-плана.", "error")
+        return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+    if str(form.get("action", "save")).strip() == "disconnect":
+        set_secret_user_option_value(db, content_owner.id, CONTENT_TGSTAT_TOKEN_GROUP, "")
+        db.commit()
+        add_flash(request, "TGStat отключён.", "success")
+        return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+    api_token = str(form.get("tgstat_api_token", "")).strip()
+    if not api_token or len(api_token) > 100:
+        add_flash(request, "Укажите корректный токен TGStat.", "error")
+        return content_lab_redirect(request, user, form=form, content_owner=content_owner)
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TGSTAT_TOKEN_GROUP, api_token)
+    db.commit()
+    add_flash(request, "Токен TGStat сохранён в зашифрованном виде.", "success")
+    return content_lab_redirect(request, user, form=form, content_owner=content_owner)
 
 
 @app.post("/my-calendar/content/lab/posts/{post_id}/schedule")
