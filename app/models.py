@@ -949,6 +949,8 @@ class ContentChannelPost(Base):
     message_text = Column(Text, nullable=True)
     views_count = Column(Integer, nullable=True)
     reactions_count = Column(Integer, nullable=True)
+    forwards_count = Column(Integer, nullable=True)
+    comments_count = Column(Integer, nullable=True)
     subscribers_count = Column(Integer, nullable=True)
     published_at = Column(DateTime(timezone=True), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

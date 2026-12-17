@@ -6,17 +6,21 @@
         Коннектор предоставляет только инструмент создания черновика и не умеет публиковать или удалять посты.
       </p>
       <p><strong>Статус:</strong> {{ "подключение разрешено" if content_mcp_configured else "токен ещё не создан" }}</p>
+      <label class="top-offset">
+        URL сервера для ChatGPT (тип авторизации: OAuth)
+        <input type="text" value="{{ content_mcp_endpoint }}" readonly onclick="this.select()" />
+      </label>
+      <p class="muted">ChatGPT сам откроет вход в Cosplay Planner и запросит разрешение на добавление черновиков.</p>
       {% if content_mcp_connection_url %}
         <label class="top-offset">
-          URL подключения — будет показан только сейчас
+          Токен для MCP-клиентов с Bearer-авторизацией — будет показан только сейчас
+          <input type="text" value="{{ content_mcp_token_once }}" readonly onclick="this.select()" />
+        </label>
+        <label class="top-offset">
+          Готовый URL с токеном для клиентов без OAuth — будет показан только сейчас
           <input type="text" value="{{ content_mcp_connection_url }}" readonly onclick="this.select()" />
         </label>
-        <p class="muted">Скопируйте весь URL и добавьте его как удалённый MCP-сервер в стороннем ИИ-инструменте. Не передавайте ссылку другим людям.</p>
-      {% else %}
-        <label class="top-offset">
-          Адрес MCP-сервера
-          <input type="text" value="{{ content_mcp_endpoint }}" readonly onclick="this.select()" />
-        </label>
+        <p class="muted">Не передавайте токен или готовую ссылку другим людям.</p>
       {% endif %}
       {% if content_owner and content_owner.id == user.id %}
         <div class="actions-inline top-offset">

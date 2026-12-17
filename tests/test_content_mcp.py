@@ -18,7 +18,12 @@ os.environ.setdefault("SECRET_KEY", "test-only-content-mcp")
 from app.database import Base  # noqa: E402
 from app.main import (  # noqa: E402
     CONTENT_MCP_TOKEN_HASH_GROUP,
+    CONTENT_MCP_SCOPE,
+    APP_BASE_URL,
+    content_mcp_authorization_server_metadata,
     content_mcp_endpoint,
+    content_mcp_protected_resource_metadata,
+    content_mcp_sign_payload,
 )
 from app.models import ContentPlanPost, User, UserOption  # noqa: E402
 
@@ -114,6 +119,26 @@ class ContentMcpTests(unittest.TestCase):
     def test_rejects_invalid_token(self) -> None:
         response = self.call({"jsonrpc": "2.0", "id": 3, "method": "ping"}, token="wrong")
         self.assertEqual(response.status_code, 401)
+        self.assertIn("resource_metadata=", response.headers["www-authenticate"])
+
+    def test_oauth_discovery_and_access_token(self) -> None:
+        resource_metadata = json.loads(content_mcp_protected_resource_metadata().body)
+        authorization_metadata = json.loads(content_mcp_authorization_server_metadata().body)
+
+        self.assertEqual(resource_metadata["resource"], f"{APP_BASE_URL}/mcp")
+        self.assertEqual(authorization_metadata["code_challenge_methods_supported"], ["S256"])
+        self.assertIn("registration_endpoint", authorization_metadata)
+
+        access_token = content_mcp_sign_payload(
+            {
+                "user_id": self.user.id,
+                "scope": CONTENT_MCP_SCOPE,
+                "resource": f"{APP_BASE_URL}/mcp",
+            },
+            "access",
+        )
+        response = self.call({"jsonrpc": "2.0", "id": 4, "method": "ping"}, token=access_token)
+        self.assertEqual(response.status_code, 200)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,13 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 import re
+import asyncio
 from datetime import date
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateTable
 
 
@@ -19,8 +22,18 @@ from app.main import (  # noqa: E402
     parse_telegram_compact_count,
     parse_telegram_public_channel_posts_from_html,
     migrate_content_plan_publish_date_nullable,
+    normalize_telegram_phone,
+    run_content_telegram_async,
+    build_content_telegram_analytics,
+    encode_content_telegram_channel_value,
+    CONTENT_TELEGRAM_CHANNEL_GROUP,
+    CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP,
+    CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP,
+    CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP,
+    set_secret_user_option_value,
+    sync_content_telegram_mtproto_posts_for_user_with_report,
 )
-from app.models import ContentPlanPost  # noqa: E402
+from app.models import ContentChannelPost, ContentPlanPost, User, UserOption  # noqa: E402
 
 
 class ContentTelegramAnalyticsTests(unittest.TestCase):
@@ -97,6 +110,94 @@ class ContentTelegramAnalyticsTests(unittest.TestCase):
             ).all()
         self.assertEqual(rows[0][0], "Старый черновик")
         self.assertIsNone(rows[1][1])
+
+    def test_mtproto_phone_and_async_bridge(self) -> None:
+        self.assertEqual(normalize_telegram_phone("8 (999) 123-45-67"), "+79991234567")
+        self.assertEqual(normalize_telegram_phone("+7 999 123-45-67"), "+79991234567")
+        self.assertEqual(normalize_telegram_phone("123"), "")
+
+        async def sample() -> int:
+            return 42
+
+        async def inside_running_loop() -> int:
+            return run_content_telegram_async(sample)
+
+        self.assertEqual(asyncio.run(inside_running_loop()), 42)
+
+    def test_extended_rates_use_mtproto_metrics(self) -> None:
+        test_engine = create_engine("sqlite:///:memory:")
+        for table in (User.__table__, UserOption.__table__, ContentChannelPost.__table__):
+            table.create(test_engine, checkfirst=True)
+        with Session(test_engine) as db:
+            user = User(username="analytics", email="analytics@example.test", password_hash="test")
+            db.add(user)
+            db.flush()
+            db.add(
+                UserOption(
+                    user_id=user.id,
+                    group=CONTENT_TELEGRAM_CHANNEL_GROUP,
+                    value=encode_content_telegram_channel_value("Канал", "@demo"),
+                )
+            )
+            db.add(
+                ContentChannelPost(
+                    user_id=user.id,
+                    platform="telegram",
+                    chat_id="@demo",
+                    chat_title="Канал",
+                    message_id="1",
+                    message_text="Пост",
+                    published_at=__import__("datetime").datetime.utcnow(),
+                    views_count=1000,
+                    reactions_count=50,
+                    forwards_count=20,
+                    comments_count=10,
+                    subscribers_count=2000,
+                )
+            )
+            db.commit()
+            analytics = build_content_telegram_analytics(db, user)
+
+        self.assertAlmostEqual(analytics["love_rate"], 2.5)
+        self.assertAlmostEqual(analytics["view_rate"], 50.0)
+        self.assertAlmostEqual(analytics["reaction_view_rate"], 5.0)
+        self.assertAlmostEqual(analytics["forward_rate"], 2.0)
+        self.assertAlmostEqual(analytics["comment_rate"], 1.0)
+
+    def test_mtproto_sync_persists_extended_metrics(self) -> None:
+        test_engine = create_engine("sqlite:///:memory:")
+        for table in (User.__table__, UserOption.__table__, ContentChannelPost.__table__):
+            table.create(test_engine, checkfirst=True)
+        with Session(test_engine) as db:
+            user = User(username="sync", email="sync@example.test", password_hash="test")
+            db.add(user)
+            db.flush()
+            set_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP, "12345")
+            set_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP, "a" * 32)
+            set_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP, "session")
+            db.commit()
+
+            async def fake_collect(*_args, **_kwargs):
+                return [{
+                    "chat_id": "@demo", "chat_title": "Канал", "message_id": "7",
+                    "message_text": "Пост", "published_at": __import__("datetime").datetime.utcnow(),
+                    "views_count": 100, "reactions_count": 8, "forwards_count": 4,
+                    "comments_count": 2, "subscribers_count": 500,
+                }]
+
+            report = {}
+            with patch("app.main.collect_content_telegram_mtproto_posts", side_effect=fake_collect):
+                changed = sync_content_telegram_mtproto_posts_for_user_with_report(
+                    db, user.id, [{"chat_id": "@demo", "title": "Канал"}], report
+                )
+            db.commit()
+            saved = db.execute(select(ContentChannelPost)).scalar_one()
+
+        self.assertTrue(changed)
+        self.assertEqual(report["mtproto_posts"], 1)
+        self.assertEqual(saved.views_count, 100)
+        self.assertEqual(saved.forwards_count, 4)
+        self.assertEqual(saved.comments_count, 2)
 
 
 if __name__ == "__main__":

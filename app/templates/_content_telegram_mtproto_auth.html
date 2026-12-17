@@ -1,0 +1,50 @@
+<div class="content-analytics-auth">
+  {% if not content_can_manage_connections %}
+    <div class="notes-block telegram-editor-note">
+      Расширенную аналитику Telegram подключает владелец этого контент-плана.
+    </div>
+  {% else %}
+    <details class="notes-block"{% if telegram_settings.mtproto_pending or not telegram_settings.mtproto_connected %} open{% endif %}>
+      <summary><strong>Подключение расширенной статистики</strong></summary>
+      <div class="top-offset">
+        <p class="muted">
+          Telegram не разрешает ботам читать историю канала. Для сбора метрик подключается пользовательская MTProto-сессия
+          с обычным доступом к указанным каналам. Список подписчиков, имена и телефоны не загружаются.
+        </p>
+        {% if telegram_settings.mtproto_status %}<p><strong>Статус:</strong> {{ telegram_settings.mtproto_status }}</p>{% endif %}
+        {% if telegram_settings.mtproto_connected %}
+          <p class="muted">Подключено: {{ telegram_settings.mtproto_phone_masked }} · API {{ telegram_settings.mtproto_api_id_masked }}</p>
+        {% endif %}
+        <form method="post" action="/my-calendar/content/telegram/mtproto/request-code" class="grid one-col top-offset">
+          <input type="hidden" name="content_scope" value="{{ content_scope }}" />
+          {% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+          <div class="grid three-col">
+            <label>API ID<input type="text" inputmode="numeric" name="mtproto_api_id" placeholder="12345678" />{% if telegram_settings.mtproto_api_id_masked %}<small class="muted">Сохранено: {{ telegram_settings.mtproto_api_id_masked }}</small>{% endif %}</label>
+            <label>API Hash<input type="password" name="mtproto_api_hash" placeholder="32 символа" />{% if telegram_settings.mtproto_api_hash_masked %}<small class="muted">Сохранено: {{ telegram_settings.mtproto_api_hash_masked }}</small>{% endif %}</label>
+            <label>Номер Telegram<input type="tel" name="mtproto_phone" placeholder="+79991234567" required /></label>
+          </div>
+          <small class="muted">API ID и API Hash создаются в разделе API Development Tools на <a href="https://my.telegram.org" target="_blank" rel="noreferrer">my.telegram.org</a>. Секреты и сессия хранятся в зашифрованном виде.</small>
+          <div class="actions-inline"><button type="submit" class="btn btn-small">Получить код в Telegram</button></div>
+        </form>
+        {% if telegram_settings.mtproto_pending %}
+        <form method="post" action="/my-calendar/content/telegram/mtproto/confirm" class="grid one-col top-offset">
+          <input type="hidden" name="content_scope" value="{{ content_scope }}" />
+          {% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+          <div class="grid two-col">
+            <label>Код из Telegram<input type="text" inputmode="numeric" autocomplete="one-time-code" name="mtproto_code" placeholder="12345" /></label>
+            <label>Пароль 2FA, если включён<input type="password" autocomplete="current-password" name="mtproto_password" /></label>
+          </div>
+          <div class="actions-inline"><button type="submit" class="btn btn-accent btn-small">Подтвердить подключение</button></div>
+        </form>
+        {% endif %}
+        {% if telegram_settings.mtproto_connected %}
+        <form method="post" action="/my-calendar/content/telegram/mtproto/disconnect" class="top-offset" onsubmit="return confirm('Отключить расширенную аналитику Telegram? Уже собранные метрики сохранятся.');">
+          <input type="hidden" name="content_scope" value="{{ content_scope }}" />
+          {% if content_owner_id %}<input type="hidden" name="content_owner_id" value="{{ content_owner_id }}" />{% endif %}
+          <button type="submit" class="btn btn-small btn-danger">Отключить расширенную аналитику</button>
+        </form>
+        {% endif %}
+      </div>
+    </details>
+  {% endif %}
+</div>

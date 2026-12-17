@@ -34,6 +34,14 @@
           <div class="content-analytics-card-head"><span>Реакции / просмотры</span><span>↗</span></div>
           {% if analytics.reaction_view_rate is not none %}<strong>{{ '%.2f'|format(analytics.reaction_view_rate) }}%</strong><p>Доля просмотров, завершившихся реакцией</p>{% else %}<strong>—</strong><p>Нужны данные о просмотрах и реакциях</p>{% endif %}
         </article>
+        <article class="content-analytics-card">
+          <div class="content-analytics-card-head"><span>ForwardRate</span><span>↗</span></div>
+          {% if analytics.forward_rate is not none %}<strong>{{ '%.2f'|format(analytics.forward_rate) }}%</strong><p>Пересылки относительно просмотров</p>{% else %}<strong>—</strong><p>Данные о пересылках пока недоступны</p>{% endif %}
+        </article>
+        <article class="content-analytics-card">
+          <div class="content-analytics-card-head"><span>CommentRate</span><span>◌</span></div>
+          {% if analytics.comment_rate is not none %}<strong>{{ '%.2f'|format(analytics.comment_rate) }}%</strong><p>Комментарии относительно просмотров</p>{% else %}<strong>—</strong><p>Данные о комментариях пока недоступны</p>{% endif %}
+        </article>
       </div>
       <div class="content-channel-analytics">
         {% for channel in analytics.channels %}
@@ -52,6 +60,7 @@
     {% else %}
       <div class="content-lab-empty">{{ content_telegram_analytics.error }}</div>
     {% endif %}
+    {% include "_content_telegram_mtproto_auth.html" %}
   </section>
 
   <section class="content-lab-tools" aria-label="Инструменты лаборатории">

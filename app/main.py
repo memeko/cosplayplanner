@@ -629,6 +629,12 @@ CONTENT_TELEGRAM_CHANNEL_GROUP = "content_telegram_channel"
 CONTENT_TELEGRAM_PREMIUM_EMOJI_GROUP = "content_telegram_premium_emoji"
 CONTENT_TELEGRAM_UPDATES_OFFSET_GROUP = "content_telegram_updates_offset"
 CONTENT_TELEGRAM_UPDATES_TOKEN_FINGERPRINT_GROUP = "content_telegram_updates_token_fingerprint"
+CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP = "content_telegram_mtproto_api_id"
+CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP = "content_telegram_mtproto_api_hash"
+CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP = "content_telegram_mtproto_phone"
+CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP = "content_telegram_mtproto_session"
+CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP = "content_telegram_mtproto_code_hash"
+CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP = "content_telegram_mtproto_status"
 CALDAV_URL_GROUP = "caldav_url"
 CALDAV_USERNAME_GROUP = "caldav_username"
 CALDAV_PASSWORD_GROUP = "caldav_password"
@@ -662,6 +668,10 @@ CONTENT_RECOMMENDATION_DISMISSED_GROUP = "content_recommendation_dismissed"
 CONTENT_PLAN_ACCESS_VERIFIED_GROUP = "content_plan_brfox_subscription_verified_at"
 CONTENT_AI_ASSISTANT_USAGE_GROUP = "content_ai_assistant_usage"
 CONTENT_MCP_TOKEN_HASH_GROUP = "content_mcp_token_hash"
+CONTENT_MCP_OAUTH_CODE_GROUP = "content_mcp_oauth_code"
+CONTENT_MCP_SCOPE = "content:drafts"
+CONTENT_MCP_ACCESS_TOKEN_MAX_AGE = 60 * 60
+CONTENT_MCP_REFRESH_TOKEN_MAX_AGE = 60 * 60 * 24 * 90
 SMM_MANAGER_ROLE_GROUP = "profile_is_smm_manager"
 EVENT_ORGANIZER_ROLE_GROUP = "profile_is_event_organizer"
 CARD_GLOBAL_EDITOR_ROLE_GROUP = "profile_is_card_global_editor"
@@ -772,6 +782,10 @@ CONTENT_TELEGRAM_PUBLIC_SCRAPE_TIMEOUT_SECONDS = max(
 CONTENT_TELEGRAM_PUBLIC_SCRAPE_POST_LIMIT = max(
     5,
     min(120, int(os.getenv("CONTENT_TELEGRAM_PUBLIC_SCRAPE_POST_LIMIT", "40"))),
+)
+CONTENT_TELEGRAM_MTPROTO_POST_LIMIT = max(
+    40,
+    min(500, int(os.getenv("CONTENT_TELEGRAM_MTPROTO_POST_LIMIT", "200"))),
 )
 CONTENT_AI_ASSISTANT_DAILY_LIMIT = max(
     1,
@@ -1906,6 +1920,8 @@ def apply_schema_migrations() -> None:
         "content_channel_posts": [
             ("views_count", "INTEGER"),
             ("reactions_count", "INTEGER"),
+            ("forwards_count", "INTEGER"),
+            ("comments_count", "INTEGER"),
             ("subscribers_count", "INTEGER"),
         ],
     }
@@ -2261,6 +2277,9 @@ async def restrict_smm_manager_scope(request: Request, call_next):
         or path.startswith("/profile")
         or path.startswith("/admin/")
         or path.startswith("/my-calendar/content")
+        or path.startswith("/oauth/")
+        or path.startswith("/.well-known/oauth-")
+        or path == "/mcp"
         or path.startswith("/pigeons")
         or path.startswith("/notifications/pigeon")
         or path.startswith("/festivals")
@@ -4826,6 +4845,25 @@ def content_calendar_redirect(
     )
 
 
+def content_lab_redirect(
+    request: Request,
+    user: User | None,
+    *,
+    form: Any | None = None,
+    content_owner: User | None = None,
+) -> RedirectResponse:
+    content_scope = get_content_scope_for_request(request, user, form=form)
+    query_params: dict[str, str] = {
+        "view": CALENDAR_VIEW_CONTENT,
+        "content_section": "lab",
+        "content_scope": content_scope,
+    }
+    content_owner_id = selected_content_owner_id_for_scope(user, content_owner, content_scope)
+    if content_owner_id:
+        query_params["content_owner_id"] = str(content_owner_id)
+    return redirect(f"/my-calendar?{urlencode(query_params)}#content-mcp-connector")
+
+
 def shift_months_safe(base_date: date, month_delta: int) -> date:
     month_index = (base_date.month - 1) + month_delta
     year = base_date.year + (month_index // 12)
@@ -5617,6 +5655,11 @@ def get_content_telegram_settings(user: User, db: Session) -> dict[str, Any]:
     premium_entries = get_content_premium_emoji_entries(db, user.id)
     channels = get_content_telegram_channels(db, user.id)
     bot_token = get_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_TOKEN_GROUP)
+    mtproto_api_id = get_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP)
+    mtproto_api_hash = get_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP)
+    mtproto_phone = get_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP)
+    mtproto_session = get_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP)
+    mtproto_code_hash = get_secret_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP)
     return {
         "bot_token": bot_token,
         "chat_id": channels[0]["chat_id"] if channels else get_user_option_value(db, user.id, CONTENT_TELEGRAM_CHAT_GROUP),
@@ -5625,6 +5668,19 @@ def get_content_telegram_settings(user: User, db: Session) -> dict[str, Any]:
         "premium_emoji_preview_base_url": "/my-calendar/content/telegram/custom-emoji",
         "premium_emojis_text": format_content_premium_emoji_lines(premium_entries),
         "premium_emojis": premium_entries,
+        "mtproto_api_id_masked": mask_secret_value(mtproto_api_id),
+        "mtproto_api_hash_masked": mask_secret_value(mtproto_api_hash),
+        "mtproto_phone_masked": mask_secret_value(mtproto_phone),
+        "mtproto_connected": bool(
+            mtproto_api_id and mtproto_api_hash and mtproto_phone and mtproto_session and not mtproto_code_hash
+        ),
+        "mtproto_pending": bool(
+            mtproto_api_id
+            and mtproto_api_hash
+            and mtproto_phone
+            and mtproto_code_hash
+        ),
+        "mtproto_status": get_user_option_value(db, user.id, CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP),
     }
 
 
@@ -9997,20 +10053,6 @@ def bot_public_festivals(db: Session, *, city: str = "", days: int | None = None
     rows = db.execute(
         select(Festival).where(Festival.event_date.is_not(None), Festival.event_date >= today)
     ).scalars().all()
-    subscriber_rows = db.execute(
-        select(ContentChannelPost)
-        .where(
-            ContentChannelPost.user_id == user_id,
-            ContentChannelPost.platform == "telegram",
-            ContentChannelPost.subscribers_count.is_not(None),
-        )
-        .order_by(ContentChannelPost.published_at.desc(), ContentChannelPost.id.desc())
-    ).scalars().all()
-    latest_subscribers: dict[str, int] = {}
-    for subscriber_row in subscriber_rows:
-        subscriber_chat_id = normalize_telegram_target(str(subscriber_row.chat_id or ""))
-        if subscriber_chat_id and subscriber_chat_id not in latest_subscribers:
-            latest_subscribers[subscriber_chat_id] = int(subscriber_row.subscribers_count)
     unique: list[Festival] = []
     for item in rows:
         if city_needle and " ".join(str(item.city or "").split()).casefold() != city_needle:
@@ -11358,6 +11400,232 @@ def sync_public_telegram_channel_posts_for_user_with_report(
     return has_changes
 
 
+def normalize_telegram_phone(value: str | None) -> str:
+    raw = re.sub(r"[^\d+]", "", str(value or "").strip())
+    if raw.startswith("00"):
+        raw = f"+{raw[2:]}"
+    elif re.fullmatch(r"8\d{10}", raw):
+        raw = f"+7{raw[1:]}"
+    if raw and not raw.startswith("+"):
+        raw = f"+{raw}"
+    return raw if re.fullmatch(r"\+\d{7,15}", raw) else ""
+
+
+def parse_telegram_metric_count(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+async def request_content_telegram_mtproto_code(
+    api_id: int,
+    api_hash: str,
+    phone: str,
+) -> tuple[str, str]:
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+
+    client = TelegramClient(StringSession(), api_id, api_hash, receive_updates=False)
+    try:
+        await client.connect()
+        sent_code = await client.send_code_request(phone)
+        return str(client.session.save() or ""), str(sent_code.phone_code_hash or "")
+    finally:
+        await client.disconnect()
+
+
+async def confirm_content_telegram_mtproto_code(
+    api_id: int,
+    api_hash: str,
+    phone: str,
+    session_string: str,
+    phone_code_hash: str,
+    code: str,
+    password: str,
+) -> tuple[str, bool]:
+    from telethon import TelegramClient
+    from telethon.errors import SessionPasswordNeededError
+    from telethon.sessions import StringSession
+
+    client = TelegramClient(StringSession(session_string), api_id, api_hash, receive_updates=False)
+    try:
+        await client.connect()
+        if code:
+            try:
+                await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
+            except SessionPasswordNeededError:
+                if not password:
+                    return str(client.session.save() or session_string), True
+                await client.sign_in(password=password)
+        elif password:
+            await client.sign_in(password=password)
+        else:
+            raise RuntimeError("Введите код Telegram или пароль 2FA.")
+        if not await client.is_user_authorized():
+            raise RuntimeError("Telegram не подтвердил авторизацию пользователя.")
+        return str(client.session.save() or session_string), False
+    finally:
+        await client.disconnect()
+
+
+async def collect_content_telegram_mtproto_posts(
+    api_id: int,
+    api_hash: str,
+    session_string: str,
+    channels: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    from telethon.tl.functions.channels import GetFullChannelRequest
+    from telethon.utils import get_peer_id
+
+    client = TelegramClient(StringSession(session_string), api_id, api_hash, receive_updates=False)
+    collected: list[dict[str, Any]] = []
+    cutoff = datetime.now(ZoneInfo("UTC")) - timedelta(days=CONTENT_TELEGRAM_CHANNEL_POST_RETENTION_DAYS)
+    try:
+        await client.connect()
+        if not await client.is_user_authorized():
+            raise RuntimeError("MTProto-сессия Telegram больше не авторизована.")
+
+        dialogs_by_id: dict[str, Any] | None = None
+        for channel in channels:
+            configured_chat_id = normalize_telegram_target(str(channel.get("chat_id") or ""))
+            if not configured_chat_id:
+                continue
+            entity = None
+            if configured_chat_id.startswith("@"):
+                entity = await client.get_entity(configured_chat_id)
+            else:
+                if dialogs_by_id is None:
+                    dialogs_by_id = {}
+                    async for dialog in client.iter_dialogs():
+                        try:
+                            dialogs_by_id[str(get_peer_id(dialog.entity))] = dialog.entity
+                        except (TypeError, ValueError):
+                            continue
+                entity = dialogs_by_id.get(configured_chat_id)
+            if entity is None:
+                raise RuntimeError(f"Канал {configured_chat_id} не найден в Telegram-аккаунте.")
+
+            subscribers_count = None
+            try:
+                full_channel = await client(GetFullChannelRequest(entity))
+                subscribers_count = parse_telegram_metric_count(
+                    getattr(full_channel.full_chat, "participants_count", None)
+                )
+            except Exception:
+                subscribers_count = parse_telegram_metric_count(getattr(entity, "participants_count", None))
+
+            chat_title = str(channel.get("title") or getattr(entity, "title", "") or configured_chat_id).strip()[:255]
+            async for message in client.iter_messages(entity, limit=CONTENT_TELEGRAM_MTPROTO_POST_LIMIT):
+                message_date = getattr(message, "date", None)
+                if not isinstance(message_date, datetime):
+                    continue
+                if message_date.tzinfo is None:
+                    message_date = message_date.replace(tzinfo=ZoneInfo("UTC"))
+                if message_date < cutoff:
+                    break
+                reactions = getattr(message, "reactions", None)
+                reaction_results = list(getattr(reactions, "results", None) or [])
+                reactions_count = (
+                    sum(int(getattr(item, "count", 0) or 0) for item in reaction_results)
+                    if reactions is not None
+                    else None
+                )
+                replies = getattr(message, "replies", None)
+                collected.append(
+                    {
+                        "chat_id": configured_chat_id,
+                        "chat_title": chat_title,
+                        "message_id": str(message.id),
+                        "message_text": str(getattr(message, "message", "") or "").strip() or "Пост без текста",
+                        "published_at": message_date.astimezone(ZoneInfo("UTC")).replace(tzinfo=None),
+                        "views_count": parse_telegram_metric_count(getattr(message, "views", None)),
+                        "reactions_count": reactions_count,
+                        "forwards_count": parse_telegram_metric_count(getattr(message, "forwards", None)),
+                        "comments_count": parse_telegram_metric_count(getattr(replies, "replies", None)),
+                        "subscribers_count": subscribers_count,
+                    }
+                )
+    finally:
+        await client.disconnect()
+    return collected
+
+
+def run_content_telegram_async(coroutine_factory: Callable[[], Any]) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coroutine_factory())
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="telegram-mtproto") as executor:
+        return executor.submit(lambda: asyncio.run(coroutine_factory())).result()
+
+
+def sync_content_telegram_mtproto_posts_for_user_with_report(
+    db: Session,
+    user_id: int,
+    channels: list[dict[str, str]],
+    report: dict[str, Any],
+) -> bool:
+    report.setdefault("mtproto_enabled", False)
+    report.setdefault("mtproto_posts", 0)
+    report.setdefault("mtproto_error", "")
+    api_id_raw = get_secret_user_option_value(db, user_id, CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP)
+    api_hash = get_secret_user_option_value(db, user_id, CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP)
+    session_string = get_secret_user_option_value(db, user_id, CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP)
+    try:
+        api_id = int(api_id_raw)
+    except (TypeError, ValueError):
+        api_id = 0
+    if not api_id or not api_hash or not session_string:
+        return False
+    report["mtproto_enabled"] = True
+
+    try:
+        remote_posts = run_content_telegram_async(
+            lambda: collect_content_telegram_mtproto_posts(api_id, api_hash, session_string, channels)
+        )
+    except Exception as exc:
+        error_text = str(exc).strip() or exc.__class__.__name__
+        report["mtproto_error"] = error_text
+        set_user_option_value(db, user_id, CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP, f"Ошибка: {error_text}"[:500])
+        return True
+
+    changed = False
+    for item in remote_posts:
+        existing = db.execute(
+            select(ContentChannelPost).where(
+                ContentChannelPost.user_id == user_id,
+                ContentChannelPost.platform == "telegram",
+                ContentChannelPost.chat_id == item["chat_id"],
+                ContentChannelPost.message_id == item["message_id"],
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            db.add(ContentChannelPost(user_id=user_id, platform="telegram", **item))
+            changed = True
+        else:
+            for field_name in (
+                "chat_title", "message_text", "published_at", "views_count", "reactions_count",
+                "forwards_count", "comments_count", "subscribers_count",
+            ):
+                field_value = item.get(field_name)
+                if field_value is not None and getattr(existing, field_name) != field_value:
+                    setattr(existing, field_name, field_value)
+                    changed = True
+    report["mtproto_posts"] = len(remote_posts)
+    set_user_option_value(
+        db,
+        user_id,
+        CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP,
+        f"Синхронизировано {len(remote_posts)} постов · {datetime.now(SITE_TIMEZONE).strftime('%d.%m.%Y %H:%M')}",
+    )
+    return True if remote_posts or changed else False
+
+
 def sync_external_telegram_channel_posts_for_user_with_report(
     db: Session,
     user: User,
@@ -11383,6 +11651,9 @@ def sync_external_telegram_channel_posts_for_user_with_report(
         "web_parser_added_posts": 0,
         "web_parser_updated_posts": 0,
         "web_parser_errors": [],
+        "mtproto_enabled": False,
+        "mtproto_posts": 0,
+        "mtproto_error": "",
     }
     user_id = parse_positive_int(str(getattr(user, "id", "")).strip())
     if not user_id:
@@ -11607,6 +11878,13 @@ def sync_external_telegram_channel_posts_for_user_with_report(
         ) or has_changes
     except Exception as exc:
         report.setdefault("web_parser_errors", []).append(f"Ошибка веб-парсера: {exc}")
+
+    has_changes = sync_content_telegram_mtproto_posts_for_user_with_report(
+        db,
+        user_id,
+        available_channels,
+        report,
+    ) or has_changes
 
     report["changed"] = bool(has_changes)
     report["offset_after"] = (
@@ -11919,6 +12197,8 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
         "love_rate": None,
         "view_rate": None,
         "reaction_view_rate": None,
+        "forward_rate": None,
+        "comment_rate": None,
         "average_views": None,
         "average_reactions": None,
     }
@@ -11945,6 +12225,20 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
         )
         .order_by(ContentChannelPost.published_at.desc(), ContentChannelPost.id.desc())
     ).scalars().all()
+    subscriber_rows = db.execute(
+        select(ContentChannelPost)
+        .where(
+            ContentChannelPost.user_id == user_id,
+            ContentChannelPost.platform == "telegram",
+            ContentChannelPost.subscribers_count.is_not(None),
+        )
+        .order_by(ContentChannelPost.published_at.desc(), ContentChannelPost.id.desc())
+    ).scalars().all()
+    latest_subscribers: dict[str, int] = {}
+    for subscriber_row in subscriber_rows:
+        subscriber_chat_id = normalize_telegram_target(str(subscriber_row.chat_id or ""))
+        if subscriber_chat_id and subscriber_chat_id not in latest_subscribers:
+            latest_subscribers[subscriber_chat_id] = int(subscriber_row.subscribers_count)
 
     normalized_channels = {
         normalize_telegram_target(str(channel.get("chat_id") or "")): {
@@ -11966,11 +12260,15 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
         items = channel_rows.get(chat_id, [])
         views = metric_values(items, "views_count")
         reactions = metric_values(items, "reactions_count")
+        forwards = metric_values(items, "forwards_count")
+        comments = metric_values(items, "comments_count")
         subscribers = latest_subscribers.get(chat_id)
         average_views = (sum(views) / len(views)) if views else None
         average_reactions = (sum(reactions) / len(reactions)) if reactions else None
         total_views = sum(views) if views else None
         total_reactions = sum(reactions) if reactions else None
+        total_forwards = sum(forwards) if forwards else None
+        total_comments = sum(comments) if comments else None
         channel_cards.append(
             {
                 **channel,
@@ -11982,12 +12280,16 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
                 "love_rate": (average_reactions / subscribers * 100) if average_reactions is not None and subscribers else None,
                 "view_rate": (average_views / subscribers * 100) if average_views is not None and subscribers else None,
                 "reaction_view_rate": (total_reactions / total_views * 100) if total_reactions is not None and total_views else None,
-                "measured_posts": max(len(views), len(reactions)),
+                "forward_rate": (total_forwards / total_views * 100) if total_forwards is not None and total_views else None,
+                "comment_rate": (total_comments / total_views * 100) if total_comments is not None and total_views else None,
+                "measured_posts": max(len(views), len(reactions), len(forwards), len(comments)),
             }
         )
 
     all_views = metric_values(rows, "views_count")
     all_reactions = metric_values(rows, "reactions_count")
+    all_forwards = metric_values(rows, "forwards_count")
+    all_comments = metric_values(rows, "comments_count")
     subscriber_values = [card["subscribers_count"] for card in channel_cards if card["subscribers_count"]]
     average_views = (sum(all_views) / len(all_views)) if all_views else None
     average_reactions = (sum(all_reactions) / len(all_reactions)) if all_reactions else None
@@ -12002,10 +12304,12 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
             "love_rate": (average_reactions / total_subscribers * 100) if average_reactions is not None and total_subscribers else None,
             "view_rate": (average_views / total_subscribers * 100) if average_views is not None and total_subscribers else None,
             "reaction_view_rate": (sum(all_reactions) / sum(all_views) * 100) if all_reactions and sum(all_views) else None,
+            "forward_rate": (sum(all_forwards) / sum(all_views) * 100) if all_forwards and sum(all_views) else None,
+            "comment_rate": (sum(all_comments) / sum(all_views) * 100) if all_comments and sum(all_views) else None,
         }
     )
     if len(channel_cards) == 1:
-        for metric_key in ("love_rate", "view_rate", "reaction_view_rate"):
+        for metric_key in ("love_rate", "view_rate", "reaction_view_rate", "forward_rate", "comment_rate"):
             analytics[metric_key] = channel_cards[0][metric_key]
     return analytics
 
@@ -21354,6 +21658,9 @@ async def register_verify_code(request: Request, db: Session = Depends(get_db)) 
 def login_page(request: Request, db: Session = Depends(get_db)):
     user = current_user(request, db)
     if user:
+        oauth_return = str(request.session.pop("content_mcp_oauth_return", "") or "")
+        if oauth_return.startswith(f"{APP_BASE_URL}/oauth/authorize?"):
+            return RedirectResponse(oauth_return, status_code=302)
         return redirect("/my-calendar?view=content&content_scope=client" if is_smm_manager_user(user) else "/cosplan")
     return template_response(request, "login_vkid.html", user=None)
 
@@ -21762,6 +22069,9 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
 
     request.session["user_id"] = user.id
     add_flash(request, "Вход выполнен.", "success")
+    oauth_return = str(request.session.pop("content_mcp_oauth_return", "") or "")
+    if oauth_return.startswith(f"{APP_BASE_URL}/oauth/authorize?"):
+        return RedirectResponse(oauth_return, status_code=302)
     return redirect(
         "/my-calendar?view=content&content_scope=client"
         if to_bool(get_user_option_value(db, user.id, SMM_MANAGER_ROLE_GROUP))
@@ -31324,7 +31634,18 @@ def my_calendar(request: Request, db: Session = Depends(get_db)):
             and get_user_option_value(db, content_owner.id, CONTENT_MCP_TOKEN_HASH_GROUP)
         ),
         content_mcp_endpoint=f"{APP_BASE_URL}/mcp",
-        content_mcp_connection_url=str(request.session.pop("content_mcp_connection_url", "") or ""),
+        content_mcp_connection_url=str(
+            request.session.pop("content_mcp_connection_url", "")
+            if content_section == "lab"
+            else request.session.get("content_mcp_connection_url", "")
+            or ""
+        ),
+        content_mcp_token_once=str(
+            request.session.pop("content_mcp_token_once", "")
+            if content_section == "lab"
+            else request.session.get("content_mcp_token_once", "")
+            or ""
+        ),
         month_weekday_labels=["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
     )
 
@@ -32148,13 +32469,308 @@ def content_mcp_jsonrpc_error(request_id: Any, code: int, message: str) -> JSONR
     )
 
 
+def content_mcp_sign_payload(payload: dict[str, Any], purpose: str) -> str:
+    raw_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw_payload).decode("ascii").rstrip("=")
+    signer = TimestampSigner(secret_key, salt=f"content-mcp-{purpose}")
+    return signer.sign(encoded.encode("ascii")).decode("ascii")
+
+
+def content_mcp_unsign_payload(token: str, purpose: str, max_age: int) -> dict[str, Any] | None:
+    try:
+        signer = TimestampSigner(secret_key, salt=f"content-mcp-{purpose}")
+        encoded = signer.unsign(str(token or "").encode("ascii"), max_age=max_age).decode("ascii")
+        padding = "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(encoded + padding))
+    except (BadSignature, ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def content_mcp_resource_metadata_url() -> str:
+    return f"{APP_BASE_URL}/.well-known/oauth-protected-resource"
+
+
+def content_mcp_unauthorized_response() -> JSONResponse:
+    return JSONResponse(
+        {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Требуется авторизация MCP."}},
+        status_code=401,
+        headers={
+            "WWW-Authenticate": (
+                f'Bearer resource_metadata="{content_mcp_resource_metadata_url()}", '
+                f'scope="{CONTENT_MCP_SCOPE}"'
+            )
+        },
+    )
+
+
+def content_mcp_oauth_error(error: str, description: str, status_code: int = 400) -> JSONResponse:
+    return JSONResponse(
+        {"error": error, "error_description": description},
+        status_code=status_code,
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+def content_mcp_valid_resource(resource: str | None) -> bool:
+    return str(resource or "").rstrip("/") == f"{APP_BASE_URL}/mcp".rstrip("/")
+
+
+def content_mcp_registered_redirects(client_id: str) -> list[str]:
+    prefix = f"{APP_BASE_URL}/oauth/clients/"
+    if client_id.startswith(prefix):
+        payload = content_mcp_unsign_payload(
+            client_id[len(prefix):],
+            "client",
+            CONTENT_MCP_REFRESH_TOKEN_MAX_AGE,
+        )
+        redirects = payload.get("redirect_uris") if payload else None
+        return [str(item) for item in redirects] if isinstance(redirects, list) else []
+    if client_id.startswith("https://chatgpt.com/oauth/"):
+        return ["https://chatgpt.com/connector/oauth/", "https://chatgpt.com/connector_platform_oauth_redirect"]
+    return []
+
+
+def content_mcp_redirect_allowed(client_id: str, redirect_uri: str) -> bool:
+    for registered in content_mcp_registered_redirects(client_id):
+        if registered.endswith("/") and redirect_uri.startswith(registered):
+            return True
+        if hmac.compare_digest(registered, redirect_uri):
+            return True
+    return False
+
+
+def content_mcp_oauth_authorization_values(request: Request) -> dict[str, str]:
+    return {
+        key: str(request.query_params.get(key) or "").strip()
+        for key in (
+            "response_type", "client_id", "redirect_uri", "scope", "state",
+            "code_challenge", "code_challenge_method", "resource",
+        )
+    }
+
+
+def content_mcp_validate_authorization(values: dict[str, str]) -> str:
+    if values["response_type"] != "code":
+        return "Поддерживается только response_type=code."
+    if not values["client_id"] or not content_mcp_redirect_allowed(values["client_id"], values["redirect_uri"]):
+        return "OAuth-клиент или redirect_uri не разрешён."
+    if values["code_challenge_method"] != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", values["code_challenge"]):
+        return "Для подключения требуется PKCE S256."
+    if not content_mcp_valid_resource(values["resource"]):
+        return "Некорректный OAuth resource."
+    requested_scopes = set(values["scope"].split())
+    if CONTENT_MCP_SCOPE not in requested_scopes:
+        return f"Требуется scope {CONTENT_MCP_SCOPE}."
+    return ""
+
+
+@app.get("/.well-known/oauth-protected-resource")
+@app.get("/.well-known/oauth-protected-resource/mcp")
+def content_mcp_protected_resource_metadata():
+    return JSONResponse(
+        {
+            "resource": f"{APP_BASE_URL}/mcp",
+            "authorization_servers": [APP_BASE_URL],
+            "scopes_supported": [CONTENT_MCP_SCOPE, "offline_access"],
+            "bearer_methods_supported": ["header"],
+            "resource_documentation": f"{APP_BASE_URL}/my-calendar?view=content&content_section=lab",
+        },
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@app.get("/.well-known/oauth-authorization-server")
+def content_mcp_authorization_server_metadata():
+    return JSONResponse(
+        {
+            "issuer": APP_BASE_URL,
+            "authorization_endpoint": f"{APP_BASE_URL}/oauth/authorize",
+            "token_endpoint": f"{APP_BASE_URL}/oauth/token",
+            "registration_endpoint": f"{APP_BASE_URL}/oauth/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "client_id_metadata_document_supported": True,
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": [CONTENT_MCP_SCOPE, "offline_access"],
+        },
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@app.post("/oauth/register")
+async def content_mcp_register_client(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        return content_mcp_oauth_error("invalid_client_metadata", "Некорректный JSON.")
+    redirect_uris = payload.get("redirect_uris") if isinstance(payload, dict) else None
+    if not isinstance(redirect_uris, list) or not redirect_uris or len(redirect_uris) > 10:
+        return content_mcp_oauth_error("invalid_redirect_uri", "Укажите redirect_uris.")
+    normalized_redirects: list[str] = []
+    for item in redirect_uris:
+        redirect_uri = str(item or "").strip()
+        parsed = urlparse(redirect_uri)
+        is_loopback = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+        if not redirect_uri or not (parsed.scheme == "https" or is_loopback) or parsed.fragment:
+            return content_mcp_oauth_error("invalid_redirect_uri", "Разрешены HTTPS и loopback redirect URI без фрагмента.")
+        normalized_redirects.append(redirect_uri)
+    client_token = content_mcp_sign_payload({"redirect_uris": normalized_redirects}, "client")
+    return JSONResponse(
+        {
+            "client_id": f"{APP_BASE_URL}/oauth/clients/{client_token}",
+            "client_name": str(payload.get("client_name") or "MCP client")[:120],
+            "redirect_uris": normalized_redirects,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        },
+        status_code=201,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/oauth/authorize", response_class=HTMLResponse)
+def content_mcp_authorize(request: Request, db: Session = Depends(get_db)):
+    values = content_mcp_oauth_authorization_values(request)
+    validation_error = content_mcp_validate_authorization(values)
+    if validation_error:
+        return HTMLResponse(html.escape(validation_error), status_code=400)
+    user = current_user(request, db)
+    if not user:
+        request.session["content_mcp_oauth_return"] = str(request.url)
+        return redirect("/login")
+    hidden_fields = "".join(
+        f'<input type="hidden" name="{html.escape(key)}" value="{html.escape(value, quote=True)}">'
+        for key, value in values.items()
+    )
+    return HTMLResponse(
+        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><title>Подключение MCP</title>"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body>"
+        "<main style=\"max-width:560px;margin:60px auto;font:16px system-ui;line-height:1.5\">"
+        "<h1>Подключить Лабораторию контента?</h1>"
+        f"<p>Приложение получит право добавлять черновики в Склад аккаунта <strong>{html.escape(preferred_user_alias(user))}</strong>. "
+        "Публикация и удаление постов недоступны.</p>"
+        f"<form method=\"post\" action=\"/oauth/authorize\">{hidden_fields}"
+        "<button type=\"submit\" style=\"padding:10px 18px\">Разрешить</button> "
+        "<a href=\"/my-calendar?view=content&content_section=lab\">Отмена</a></form></main></body></html>"
+    )
+
+
+@app.post("/oauth/authorize")
+async def content_mcp_authorize_confirm(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    values = {key: str(form.get(key) or "").strip() for key in content_mcp_oauth_authorization_values(request)}
+    validation_error = content_mcp_validate_authorization(values)
+    if validation_error:
+        return HTMLResponse(html.escape(validation_error), status_code=400)
+    code = content_mcp_sign_payload(
+        {
+            "user_id": user.id,
+            "client_id": values["client_id"],
+            "redirect_uri": values["redirect_uri"],
+            "scope": values["scope"],
+            "resource": values["resource"],
+            "code_challenge": values["code_challenge"],
+        },
+        "code",
+    )
+    db.add(
+        UserOption(
+            user_id=user.id,
+            group=CONTENT_MCP_OAUTH_CODE_GROUP,
+            value=hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        )
+    )
+    db.commit()
+    query = {"code": code}
+    if values["state"]:
+        query["state"] = values["state"]
+    return RedirectResponse(f"{values['redirect_uri']}?{urlencode(query)}", status_code=302)
+
+
+@app.post("/oauth/token")
+async def content_mcp_oauth_token(request: Request, db: Session = Depends(get_db)):
+    form = await request.form()
+    grant_type = str(form.get("grant_type") or "").strip()
+    resource = str(form.get("resource") or "").strip()
+    if not content_mcp_valid_resource(resource):
+        return content_mcp_oauth_error("invalid_target", "Некорректный OAuth resource.")
+    if grant_type == "authorization_code":
+        code = str(form.get("code") or "").strip()
+        payload = content_mcp_unsign_payload(code, "code", 600)
+        if not payload:
+            return content_mcp_oauth_error("invalid_grant", "Код недействителен или устарел.")
+        user_id = int(payload.get("user_id") or 0)
+        code_row = db.execute(
+            select(UserOption).where(
+                UserOption.user_id == user_id,
+                UserOption.group == CONTENT_MCP_OAUTH_CODE_GROUP,
+                UserOption.value == hashlib.sha256(code.encode("utf-8")).hexdigest(),
+            )
+        ).scalar_one_or_none()
+        if not code_row:
+            return content_mcp_oauth_error("invalid_grant", "Код уже использован.")
+        verifier = str(form.get("code_verifier") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
+            return content_mcp_oauth_error("invalid_grant", "Проверка PKCE не пройдена.")
+        verifier_digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+        if not hmac.compare_digest(verifier_digest, str(payload.get("code_challenge") or "")):
+            return content_mcp_oauth_error("invalid_grant", "Проверка PKCE не пройдена.")
+        if (
+            str(form.get("client_id") or "").strip() != payload.get("client_id")
+            or str(form.get("redirect_uri") or "").strip() != payload.get("redirect_uri")
+            or resource != payload.get("resource")
+        ):
+            return content_mcp_oauth_error("invalid_grant", "Параметры кода не совпадают.")
+        scope = str(payload.get("scope") or CONTENT_MCP_SCOPE)
+        db.delete(code_row)
+        db.commit()
+    elif grant_type == "refresh_token":
+        refresh_payload = content_mcp_unsign_payload(
+            str(form.get("refresh_token") or ""),
+            "refresh",
+            CONTENT_MCP_REFRESH_TOKEN_MAX_AGE,
+        )
+        if not refresh_payload or refresh_payload.get("resource") != resource:
+            return content_mcp_oauth_error("invalid_grant", "Refresh token недействителен или устарел.")
+        user_id = int(refresh_payload.get("user_id") or 0)
+        scope = str(refresh_payload.get("scope") or CONTENT_MCP_SCOPE)
+    else:
+        return content_mcp_oauth_error("unsupported_grant_type", "Неподдерживаемый grant_type.")
+    if not db.get(User, user_id):
+        return content_mcp_oauth_error("invalid_grant", "Пользователь не найден.")
+    token_payload = {"user_id": user_id, "scope": scope, "resource": resource}
+    access_token = content_mcp_sign_payload(token_payload, "access")
+    refresh_token = content_mcp_sign_payload(token_payload, "refresh")
+    return JSONResponse(
+        {
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": CONTENT_MCP_ACCESS_TOKEN_MAX_AGE,
+            "refresh_token": refresh_token,
+            "scope": scope,
+        },
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
 def content_mcp_user(request: Request, db: Session) -> User | None:
     authorization = str(request.headers.get("authorization") or "").strip()
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
     if not token:
         token = str(request.query_params.get("token") or "").strip()
-    if not token or len(token) > 256:
+    if not token or len(token) > 4096:
         return None
+    oauth_payload = content_mcp_unsign_payload(token, "access", CONTENT_MCP_ACCESS_TOKEN_MAX_AGE)
+    if oauth_payload:
+        scopes = set(str(oauth_payload.get("scope") or "").split())
+        if CONTENT_MCP_SCOPE in scopes and content_mcp_valid_resource(str(oauth_payload.get("resource") or "")):
+            return db.get(User, int(oauth_payload.get("user_id") or 0))
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     option = db.execute(
         select(UserOption).where(
@@ -32163,6 +32779,17 @@ def content_mcp_user(request: Request, db: Session) -> User | None:
         )
     ).scalar_one_or_none()
     return db.get(User, option.user_id) if option else None
+
+
+@app.get("/mcp")
+def content_mcp_stream_probe(request: Request, db: Session = Depends(get_db)):
+    if not content_mcp_user(request, db):
+        return content_mcp_unauthorized_response()
+    return JSONResponse(
+        {"detail": "Для этого MCP-сервера используйте Streamable HTTP POST."},
+        status_code=405,
+        headers={"Allow": "POST"},
+    )
 
 
 def content_mcp_create_draft(db: Session, owner: User, arguments: dict[str, Any]) -> ContentPlanPost:
@@ -32242,8 +32869,9 @@ async def content_lab_create_mcp_token(request: Request, db: Session = Depends(g
     )
     db.commit()
     request.session["content_mcp_connection_url"] = f"{APP_BASE_URL}/mcp?token={quote(raw_token)}"
+    request.session["content_mcp_token_once"] = raw_token
     add_flash(request, "Новый MCP-токен создан. Скопируйте URL подключения сейчас.", "success")
-    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    return content_lab_redirect(request, user, form=form, content_owner=content_owner)
 
 
 @app.post("/my-calendar/content/lab/mcp-token/revoke")
@@ -32262,18 +32890,16 @@ async def content_lab_revoke_mcp_token(request: Request, db: Session = Depends(g
     set_user_option_value(db, content_owner.id, CONTENT_MCP_TOKEN_HASH_GROUP, "")
     db.commit()
     add_flash(request, "Доступ MCP отозван.", "info")
-    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    request.session.pop("content_mcp_connection_url", None)
+    request.session.pop("content_mcp_token_once", None)
+    return content_lab_redirect(request, user, form=form, content_owner=content_owner)
 
 
 @app.post("/mcp")
 async def content_mcp_endpoint(request: Request, db: Session = Depends(get_db)):
     owner = content_mcp_user(request, db)
     if not owner:
-        return JSONResponse(
-            {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Недействительный MCP-токен."}},
-            status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        return content_mcp_unauthorized_response()
     try:
         payload = await request.json()
     except Exception:
@@ -32303,6 +32929,11 @@ async def content_mcp_endpoint(request: Request, db: Session = Depends(get_db)):
                     {
                         "name": "create_content_draft",
                         "description": "Добавляет черновик поста в Склад Лаборатории контента.",
+                        "_meta": {
+                            "securitySchemes": [
+                                {"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}
+                            ]
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -32572,6 +33203,126 @@ async def my_calendar_content_telegram_connect(request: Request, db: Session = D
     return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
 
 
+@app.post("/my-calendar/content/telegram/mtproto/request-code")
+async def my_calendar_content_telegram_mtproto_request_code(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return owner_redirect or content_calendar_redirect(request, user, form=form)
+    if not content_connections_editable(user, content_owner):
+        add_flash(request, "Расширенную аналитику подключает владелец контент-плана.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+    existing_api_id = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP)
+    existing_api_hash = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP)
+    api_id_raw = str(form.get("mtproto_api_id", "")).strip() or existing_api_id
+    api_hash = str(form.get("mtproto_api_hash", "")).strip() or existing_api_hash
+    phone = normalize_telegram_phone(str(form.get("mtproto_phone", "")).strip())
+    try:
+        api_id = int(api_id_raw)
+    except ValueError:
+        api_id = 0
+    if api_id <= 0 or not re.fullmatch(r"[A-Fa-f0-9]{32}", api_hash):
+        add_flash(request, "Укажите корректные api_id и api_hash из my.telegram.org.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    if not phone:
+        add_flash(request, "Укажите номер Telegram в международном формате, например +79991234567.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    try:
+        session_string, phone_code_hash = await request_content_telegram_mtproto_code(api_id, api_hash, phone)
+    except Exception as exc:
+        add_flash(request, f"Telegram не отправил код: {str(exc) or exc.__class__.__name__}", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP, str(api_id))
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP, api_hash)
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP, phone)
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP, session_string)
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP, phone_code_hash)
+    set_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP, "Код отправлен, ожидается подтверждение")
+    db.commit()
+    add_flash(request, "Код отправлен в Telegram. Введите его ниже.", "success")
+    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+
+@app.post("/my-calendar/content/telegram/mtproto/confirm")
+async def my_calendar_content_telegram_mtproto_confirm(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return owner_redirect or content_calendar_redirect(request, user, form=form)
+    if not content_connections_editable(user, content_owner):
+        add_flash(request, "Расширенную аналитику подключает владелец контент-плана.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+    api_id_raw = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP)
+    api_hash = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP)
+    phone = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP)
+    session_string = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP)
+    phone_code_hash = get_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP)
+    code = re.sub(r"\D", "", str(form.get("mtproto_code", "")))[:8]
+    password = str(form.get("mtproto_password", ""))
+    try:
+        api_id = int(api_id_raw)
+    except ValueError:
+        api_id = 0
+    if not all((api_id, api_hash, phone, session_string, phone_code_hash)):
+        add_flash(request, "Сначала запросите новый код Telegram.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    try:
+        authorized_session, needs_password = await confirm_content_telegram_mtproto_code(
+            api_id, api_hash, phone, session_string, phone_code_hash, code, password
+        )
+    except Exception as exc:
+        add_flash(request, f"Не удалось подтвердить Telegram: {str(exc) or exc.__class__.__name__}", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP, authorized_session)
+    if needs_password:
+        set_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP, "Ожидается пароль 2FA")
+        db.commit()
+        add_flash(request, "Для аккаунта включена 2FA. Введите пароль и оставьте поле кода пустым.", "info")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+    set_secret_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP, "")
+    set_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP, "Подключено, ожидается синхронизация")
+    db.commit()
+    add_flash(request, "Расширенная аналитика Telegram подключена.", "success")
+    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+
+@app.post("/my-calendar/content/telegram/mtproto/disconnect")
+async def my_calendar_content_telegram_mtproto_disconnect(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    content_owner, owner_redirect = ensure_content_owner_for_action(request, user, db, form=form)
+    if owner_redirect or not content_owner:
+        return owner_redirect or content_calendar_redirect(request, user, form=form)
+    if not content_connections_editable(user, content_owner):
+        add_flash(request, "Расширенную аналитику отключает владелец контент-плана.", "error")
+        return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+    for group_name in (
+        CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP,
+    ):
+        set_user_option_value(db, content_owner.id, group_name, "")
+    db.commit()
+    add_flash(request, "Расширенная аналитика Telegram отключена. Собранные метрики сохранены.", "info")
+    return content_calendar_redirect(request, user, form=form, content_owner=content_owner)
+
+
 @app.post("/my-calendar/content/telegram/disconnect")
 def my_calendar_content_telegram_disconnect(request: Request, db: Session = Depends(get_db)):
     user = current_user(request, db)
@@ -32591,6 +33342,15 @@ def my_calendar_content_telegram_disconnect(request: Request, db: Session = Depe
     set_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_PACK_GROUP, "")
     set_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_UPDATES_OFFSET_GROUP, "")
     set_user_option_value(db, content_owner.id, CONTENT_TELEGRAM_UPDATES_TOKEN_FINGERPRINT_GROUP, "")
+    for group_name in (
+        CONTENT_TELEGRAM_MTPROTO_API_ID_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_API_HASH_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_PHONE_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_SESSION_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_CODE_HASH_GROUP,
+        CONTENT_TELEGRAM_MTPROTO_STATUS_GROUP,
+    ):
+        set_user_option_value(db, content_owner.id, group_name, "")
     replace_user_option_values(db, content_owner.id, CONTENT_TELEGRAM_CHANNEL_GROUP, [])
     channel_posts = db.execute(
         select(ContentChannelPost).where(

@@ -512,6 +512,12 @@
                 обновлено {{ sync_report.web_parser_updated_posts or 0 }}.
               </p>
             {% endif %}
+            {% if sync_report.mtproto_enabled %}
+              <p class="muted">
+                Расширенная аналитика: получено постов {{ sync_report.mtproto_posts or 0 }}.
+                {% if sync_report.mtproto_error %}Ошибка: {{ sync_report.mtproto_error }}{% endif %}
+              </p>
+            {% endif %}
             {% if sync_report.webhook_active %}
               <p class="muted">У бота активен webhook. Для polling через getUpdates это часто вызывает конфликт 409.</p>
               {% if content_can_manage_connections %}
