@@ -33,7 +33,7 @@ from app.main import (  # noqa: E402
     set_secret_user_option_value,
     sync_content_telegram_mtproto_posts_for_user_with_report,
 )
-from app.models import ContentChannelPost, ContentPlanPost, User, UserOption  # noqa: E402
+from app.models import ContentChannelPost, ContentPlanPost, ContentTgstatSnapshot, User, UserOption  # noqa: E402
 
 
 class ContentTelegramAnalyticsTests(unittest.TestCase):
@@ -126,7 +126,7 @@ class ContentTelegramAnalyticsTests(unittest.TestCase):
 
     def test_extended_rates_use_mtproto_metrics(self) -> None:
         test_engine = create_engine("sqlite:///:memory:")
-        for table in (User.__table__, UserOption.__table__, ContentChannelPost.__table__):
+        for table in (User.__table__, UserOption.__table__, ContentChannelPost.__table__, ContentTgstatSnapshot.__table__):
             table.create(test_engine, checkfirst=True)
         with Session(test_engine) as db:
             user = User(username="analytics", email="analytics@example.test", password_hash="test")
@@ -155,11 +155,26 @@ class ContentTelegramAnalyticsTests(unittest.TestCase):
                     subscribers_count=2000,
                 )
             )
+            db.add(
+                ContentTgstatSnapshot(
+                    user_id=user.id,
+                    channel_id="@demo",
+                    stat_json={
+                        "peer_type": "channel",
+                        "participants_count": 2500,
+                        "avg_post_reach": 1500,
+                        "err_percent": 60.0,
+                        "er_percent": 7.0,
+                    },
+                )
+            )
             db.commit()
             analytics = build_content_telegram_analytics(db, user)
 
-        self.assertAlmostEqual(analytics["love_rate"], 2.5)
-        self.assertAlmostEqual(analytics["view_rate"], 50.0)
+        self.assertAlmostEqual(analytics["love_rate"], 2.0)
+        self.assertAlmostEqual(analytics["view_rate"], 60.0)
+        self.assertAlmostEqual(analytics["channels"][0]["engagement_rate"], 7.0)
+        self.assertTrue(analytics["channels"][0]["tgstat_source_active"])
         self.assertAlmostEqual(analytics["reaction_view_rate"], 5.0)
         self.assertAlmostEqual(analytics["forward_rate"], 2.0)
         self.assertAlmostEqual(analytics["comment_rate"], 1.0)

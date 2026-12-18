@@ -1314,14 +1314,28 @@
         const response = await fetch('/my-calendar/content/lab/tgstat', {method:'POST', body});
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.detail || 'TGStat не вернул данные.');
-        Object.entries(payload.stat || {}).forEach(([key, value]) => {
-          const field = result.querySelector(`[data-tgstat-field="${key}"]`);
-          const formatted = value == null ? 'Нет данных' : `${value}${key === 'err_percent' ? '%' : ''}`;
-          if (field) field.textContent = formatted;
-          const primaryField = panel.querySelector(`[data-tgstat-primary-field="${key}"]`);
-          if (primaryField && value != null) primaryField.textContent = formatted;
+        const metricsHolder = result.querySelector('[data-tgstat-metrics]');
+        metricsHolder.replaceChildren();
+        (payload.metrics || []).forEach((metric) => {
+          const article = document.createElement('article');
+          const label = document.createElement('span'); label.textContent = metric.label;
+          const value = document.createElement('strong');
+          const formattedValue = typeof metric.value === 'number' ? metric.value.toLocaleString('ru-RU') : String(metric.value ?? 'Нет данных');
+          value.textContent = `${formattedValue}${metric.suffix || ''}`;
+          const description = document.createElement('small'); description.textContent = metric.description;
+          article.append(label, value, description); metricsHolder.append(article);
+          const primaryField = panel.querySelector(`[data-tgstat-primary-field="${metric.key}"]`);
+          if (primaryField && metric.value != null) primaryField.textContent = value.textContent;
+          if (metric.key === 'er_percent') {
+            const engagementCard = panel.querySelector('[data-tgstat-engagement-card]');
+            if (engagementCard) { engagementCard.querySelector('.content-analytics-card-head span').textContent = 'ER · TGStat'; engagementCard.querySelector('p').textContent = 'Все взаимодействия с публикациями к подписчикам'; }
+          }
         });
-        status.textContent = 'Получено по ручному запросу из TGStat.';
+        const sourceLabel = panel.querySelector('[data-tgstat-source-label]');
+        if (sourceLabel) sourceLabel.textContent = 'TGStat · сохранённый снимок';
+        const source = payload.channel || {};
+        const sourceTitle = [source.title, source.username].filter(Boolean).join(' · ');
+        status.textContent = `Получено и сохранено из TGStat${sourceTitle ? `: ${sourceTitle}` : ''}${payload.updated_at ? ` · ${payload.updated_at}` : ''}. Показано метрик: ${(payload.metrics || []).length}.`;
       } catch (error) { status.textContent = error.message; }
       finally { button.disabled = false; }
     }));

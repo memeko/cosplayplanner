@@ -90,6 +90,7 @@ from .models import (
     CommunityStudio,
     CommunityStudioComment,
     ContentMatrix,
+    ContentTgstatSnapshot,
     ContentPlanPost,
     ContentChannelPost,
     Cosplay2ApplicationState,
@@ -12198,6 +12199,45 @@ TGSTAT_ERROR_MESSAGES = {
     "wrong_channel_id": "TGStat не нашёл канал по переданному идентификатору.",
 }
 
+TGSTAT_CHANNEL_METRICS = (
+    ("participants_count", "Подписчики", "Количество подписчиков на момент запроса", ""),
+    ("avg_post_reach", "Средний охват", "Среднее количество просмотров одной публикации", ""),
+    ("adv_post_reach_12h", "Рекламный охват 12 ч", "Средний охват рекламной публикации через 12 часов", ""),
+    ("adv_post_reach_24h", "Рекламный охват 24 ч", "Средний охват рекламной публикации через 24 часа", ""),
+    ("adv_post_reach_48h", "Рекламный охват 48 ч", "Средний охват рекламной публикации через 48 часов", ""),
+    ("err_percent", "ERR", "Engagement Rate by Reach — средний охват публикации относительно числа подписчиков", "%"),
+    ("err24_percent", "ERR24", "Engagement Rate by Reach за 24 часа — охват публикации за первые сутки относительно числа подписчиков", "%"),
+    ("er_percent", "ER", "Engagement Rate — доля подписчиков, взаимодействующих с публикациями: реакции, пересылки и комментарии", "%"),
+    ("daily_reach", "Дневной охват", "Суммарный охват публикаций канала за сутки", ""),
+    ("ci_index", "ИЦ", "Индекс цитирования — влияние канала по упоминаниям и репостам", ""),
+    ("mentions_count", "Упоминания", "Общее количество упоминаний канала в других каналах", ""),
+    ("forwards_count", "Репосты", "Общее количество репостов публикаций в другие каналы", ""),
+    ("mentioning_channels_count", "Упоминающие каналы", "Количество уникальных каналов, которые упоминали этот канал", ""),
+    ("posts_count", "Публикации", "Общее количество неудалённых публикаций канала", ""),
+)
+
+TGSTAT_CHAT_METRICS = (
+    ("participants_count", "Участники", "Количество участников чата на момент запроса", ""),
+    ("dau", "DAU", "Daily Active Users — активные участники за сутки", ""),
+    ("wau", "WAU", "Weekly Active Users — активные участники за неделю", ""),
+    ("mau", "MAU", "Monthly Active Users — активные участники за месяц", ""),
+    ("online_count_day_time", "Онлайн днём", "Среднее количество участников онлайн в дневное время", ""),
+    ("online_count_night_time", "Онлайн ночью", "Среднее количество участников онлайн в ночное время", ""),
+    ("messages_count_yesterday", "Сообщения вчера", "Количество сообщений за вчера", ""),
+    ("messages_count_last_week", "Сообщения за неделю", "Количество сообщений за последнюю неделю", ""),
+    ("messages_count_last_month", "Сообщения за месяц", "Количество сообщений за последний месяц", ""),
+    ("messages_count_total", "Все сообщения", "Общее количество сообщений в чате", ""),
+)
+
+
+def build_tgstat_metric_rows(stat: dict[str, Any]) -> list[dict[str, Any]]:
+    definitions = TGSTAT_CHAT_METRICS if stat.get("peer_type") == "chat" else TGSTAT_CHANNEL_METRICS
+    return [
+        {"key": key, "label": label, "description": description, "value": stat.get(key), "suffix": suffix}
+        for key, label, description, suffix in definitions
+        if stat.get(key) is not None
+    ]
+
 
 def tgstat_api_request(path: str, api_token: str, **params: str) -> tuple[Any | None, str]:
     token = str(api_token or "").strip()
@@ -12329,6 +12369,15 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
     for row in rows:
         channel_rows[normalize_telegram_target(str(row.chat_id or ""))].append(row)
 
+    snapshot_rows = db.execute(
+        select(ContentTgstatSnapshot).where(ContentTgstatSnapshot.user_id == user_id)
+    ).scalars().all()
+    tgstat_snapshots = {
+        normalize_telegram_target(str(snapshot.channel_id or "")): snapshot
+        for snapshot in snapshot_rows
+        if normalize_telegram_target(str(snapshot.channel_id or "")) and isinstance(snapshot.stat_json, dict)
+    }
+
     def metric_values(items: list[ContentChannelPost], field_name: str) -> list[int]:
         return [int(value) for item in items if (value := getattr(item, field_name, None)) is not None]
 
@@ -12346,6 +12395,16 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
         total_reactions = sum(reactions) if reactions else None
         total_forwards = sum(forwards) if forwards else None
         total_comments = sum(comments) if comments else None
+        snapshot = tgstat_snapshots.get(chat_id)
+        tgstat_stat = snapshot.stat_json if snapshot else {}
+        tgstat_subscribers = tgstat_stat.get("participants_count")
+        tgstat_average_views = tgstat_stat.get("avg_post_reach")
+        if tgstat_subscribers is not None:
+            subscribers = tgstat_subscribers
+        if tgstat_average_views is not None:
+            average_views = tgstat_average_views
+        tgstat_view_rate = tgstat_stat.get("err_percent")
+        tgstat_engagement_rate = tgstat_stat.get("er_percent")
         channel_cards.append(
             {
                 **channel,
@@ -12355,11 +12414,15 @@ def build_content_telegram_analytics(db: Session, content_owner: User | None) ->
                 "average_views": average_views,
                 "average_reactions": average_reactions,
                 "love_rate": (average_reactions / subscribers * 100) if average_reactions is not None and subscribers else None,
-                "view_rate": (average_views / subscribers * 100) if average_views is not None and subscribers else None,
+                "view_rate": tgstat_view_rate if tgstat_view_rate is not None else ((average_views / subscribers * 100) if average_views is not None and subscribers else None),
+                "engagement_rate": tgstat_engagement_rate,
                 "reaction_view_rate": (total_reactions / total_views * 100) if total_reactions is not None and total_views else None,
                 "forward_rate": (total_forwards / total_views * 100) if total_forwards is not None and total_views else None,
                 "comment_rate": (total_comments / total_views * 100) if total_comments is not None and total_views else None,
                 "measured_posts": max(len(views), len(reactions), len(forwards), len(comments)),
+                "tgstat_metrics": build_tgstat_metric_rows(tgstat_stat) if tgstat_stat else [],
+                "tgstat_updated_at": snapshot.updated_at.strftime("%d.%m.%Y %H:%M") if snapshot and snapshot.updated_at else "",
+                "tgstat_source_active": bool(tgstat_stat),
             }
         )
 
@@ -33235,16 +33298,30 @@ async def content_lab_load_tgstat(request: Request, db: Session = Depends(get_db
     stat, tgstat_error = get_tgstat_channel_stat(channel_id, api_token)
     if not stat:
         return JSONResponse({"detail": tgstat_error or "TGStat не вернул статистику канала."}, status_code=502)
+    snapshot = db.execute(
+        select(ContentTgstatSnapshot).where(
+            ContentTgstatSnapshot.user_id == content_owner.id,
+            ContentTgstatSnapshot.channel_id == channel_id,
+        )
+    ).scalar_one_or_none()
+    if snapshot:
+        snapshot.stat_json = stat
+        snapshot.updated_at = datetime.utcnow()
+    else:
+        snapshot = ContentTgstatSnapshot(user_id=content_owner.id, channel_id=channel_id, stat_json=stat)
+        db.add(snapshot)
+    db.commit()
+    db.refresh(snapshot)
     return JSONResponse({
         "ok": True,
-        "stat": {
-            "participants_count": stat.get("participants_count"),
-            "avg_post_reach": stat.get("avg_post_reach"),
-            "err_percent": stat.get("err_percent"),
-            "ci_index": stat.get("ci_index"),
-            "mentions_count": stat.get("mentions_count"),
-            "forwards_count": stat.get("forwards_count"),
+        "channel": {
+            "id": stat.get("id"),
+            "title": stat.get("title"),
+            "username": stat.get("username"),
+            "peer_type": stat.get("peer_type"),
         },
+        "metrics": build_tgstat_metric_rows(stat),
+        "updated_at": snapshot.updated_at.strftime("%d.%m.%Y %H:%M") if snapshot.updated_at else "",
     })
 
 

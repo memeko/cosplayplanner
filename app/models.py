@@ -946,6 +946,18 @@ class ContentMatrix(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class ContentTgstatSnapshot(Base):
+    __tablename__ = "content_tgstat_snapshots"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    channel_id = Column(String(120), nullable=False, index=True)
+    stat_json = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (UniqueConstraint("user_id", "channel_id", name="uq_content_tgstat_snapshot_channel"),)
+
+
 class ContentChannelPost(Base):
     __tablename__ = "content_channel_posts"
 
