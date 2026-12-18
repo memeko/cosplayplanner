@@ -997,7 +997,7 @@
   (() => {
     const pager = document.querySelector('.cosplan-section-pager');
     if (!pager) return;
-    const sections = Array.from(document.querySelectorAll('main.container > section.box'));
+    const sections = Array.from(document.querySelectorAll('main.container > .cosplan-section-pager ~ section.box'));
     if (!sections.length) { pager.hidden = true; return; }
     const jump = pager.querySelector('select');
     const counter = pager.querySelector('.cosplan-page-counter');

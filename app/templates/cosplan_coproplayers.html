@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="section-head">
+  <div>
+    <h1>Сокосплееры</h1>
+    <p class="meta">Проекты и личные карточки, собранные по людям.</p>
+  </div>
+  <form method="post" action="/cosplan/coproplayers" class="actions-inline wrap">
+    <input type="text" name="coproplayer" placeholder="Ник или имя" required maxlength="255" />
+    <button type="submit" class="btn btn-accent">Добавить сокосплеера</button>
+  </form>
+</section>
+
+{% set section = 'coproplayers' %}
+{% include "_cosplan_section_tabs.html" %}
+
+<section class="box coproplayer-toolbar">
+  <form method="get" action="/cosplan/coproplayers" class="search-inline">
+    <input type="search" name="q" value="{{ q }}" placeholder="Найти сокосплеера, персонажа или фандом" />
+    <select name="status">
+      <option value="active" {% if current_status == 'active' %}selected{% endif %}>Текущие карточки</option>
+      <option value="all" {% if current_status == 'all' %}selected{% endif %}>Все карточки</option>
+      <option value="empty" {% if current_status == 'empty' %}selected{% endif %}>Только без планов</option>
+    </select>
+    <button type="submit" class="btn">Найти</button>
+    {% if q or current_status != 'active' %}<a href="/cosplan/coproplayers" class="btn">Сбросить</a>{% endif %}
+  </form>
+</section>
+
+{% if columns %}
+<div class="coproplayer-board" aria-label="Канбан сокосплееров">
+  {% for column in columns %}
+  <section class="coproplayer-column">
+    <header class="coproplayer-column-head">
+      <div>
+        <h2>{{ column.label }}</h2>
+        <span class="meta">{{ column.cards|length }} карточек</span>
+      </div>
+      <a class="btn btn-accent btn-small" href="/cosplan/new?plan_type=personal&coproplayer={{ column.key|urlencode }}">+ Карточка</a>
+    </header>
+    <div class="coproplayer-card-list">
+      {% for card in column.cards %}
+      <a class="coproplayer-project-card" href="/cosplan/{{ card.id }}">
+        <strong>{{ card.character_name }}</strong>
+        <span>{{ card.fandom or "Фандом не указан" }}</span>
+        {% if card.is_completed %}<span class="chip">Завершено</span>{% endif %}
+      </a>
+      {% else %}
+      <div class="coproplayer-empty">
+        <strong>Планов пока нет</strong>
+        <span>Колонка сохранена для будущих идей.</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<section class="box empty-state">
+  <h2>Сокосплееры не найдены</h2>
+  <p class="muted">Добавьте пустую колонку для будущих планов или укажите сокосплеера в карточке косплана.</p>
+</section>
+{% endif %}
+{% endblock %}

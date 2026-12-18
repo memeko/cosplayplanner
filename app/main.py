@@ -3532,6 +3532,19 @@ def normalize_city(value: str | None) -> str:
     return aliases.get(compact, compact)
 
 
+def normalize_city_label(value: str | None) -> str:
+    """Keep a city human-readable while consistently capitalizing its words."""
+    cleaned = " ".join(str(value or "").strip().split())
+    if not cleaned:
+        return ""
+    return re.sub(
+        r"(^|[\s\-/])([a-zа-яё])",
+        lambda match: f"{match.group(1)}{match.group(2).upper()}",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+
 def city_matches(base_city: str | None, candidate_city: str | None) -> bool:
     left = normalize_city(base_city)
     right = normalize_city(candidate_city)
@@ -8719,6 +8732,7 @@ templates.env.filters["render_text"] = render_text_content
 templates.env.filters["render_markdown"] = render_markdown_content
 templates.env.filters["preview_text"] = build_text_preview
 templates.env.filters["urlencode"] = lambda value: quote(str(value or ""))
+templates.env.filters["city_label"] = normalize_city_label
 
 
 def is_mp3_url(value: str | None) -> bool:
@@ -19515,7 +19529,14 @@ def apply_card_form_prefill_from_query(form_values: dict[str, Any], request: Req
 
     city = query_value("city")
     if city:
-        prefilled["city"] = city
+        prefilled["city"] = normalize_city_label(city)
+
+    coproplayer = normalize_username(query_value("coproplayer"))
+    if coproplayer:
+        prefilled["coproplayers_json"] = [coproplayer]
+        prefilled["coproplayer_nicks_json"] = [coproplayer]
+        prefilled["coproplayers_input"] = coproplayer
+        prefilled["coproplayer_alias_rows"] = [coproplayer]
 
     planned_festival_values = [value for value in split_csv(query_value("planned_festival", max_len=1000)) if value]
     if planned_festival_values:
@@ -19743,11 +19764,23 @@ def get_cosplan_section_totals(db: Session, user_id: int) -> dict[str, int]:
     photosets_total = int(
         db.execute(select(func.count(Photoset.id)).where(Photoset.user_id == user_id)).scalar() or 0
     )
+    coproplayer_keys: set[str] = {
+        str(value).strip().casefold()
+        for value in get_options(db, user_id, "coproplayer_board")
+        if str(value).strip()
+    }
+    user_cards = db.execute(select(CosplanCard).where(CosplanCard.user_id == user_id)).scalars().all()
+    for card in user_cards:
+        for value in merge_unique(as_list(card.coproplayers_json), as_list(card.coproplayer_nicks_json)):
+            normalized = normalize_username(str(value))
+            if normalized:
+                coproplayer_keys.add(normalized.casefold())
     return {
         "cosplan_cards_total": cards_total,
         "title_entries_total": titles_total,
         "character_library_total": characters_total,
         "photosets_total": photosets_total,
+        "coproplayers_total": len(coproplayer_keys),
     }
 
 
@@ -20577,7 +20610,7 @@ def apply_festival_common_fields_from_form(
 
     festival.name = str(form.get("name", "")).strip()
     festival.url = str(form.get("url", "")).strip() or None
-    festival.city = str(form.get("city", "")).strip() or None
+    festival.city = normalize_city_label(str(form.get("city", ""))) or None
     festival.event_date = event_date
     festival.event_end_date = event_end_date
     festival.submission_deadline = parse_date(str(form.get("submission_deadline", "")))
@@ -20694,7 +20727,7 @@ def save_festival_announcement_from_form(form: Any, announcement: FestivalAnnoun
 
     announcement.name = name
     announcement.url = str(form.get("url", "")).strip() or None
-    announcement.city = str(form.get("city", "")).strip() or None
+    announcement.city = normalize_city_label(str(form.get("city", ""))) or None
     announcement.event_date = event_date
     announcement.event_end_date = event_end_date
     announcement.submission_deadline = parse_date(str(form.get("submission_deadline", "")))
@@ -24649,7 +24682,7 @@ async def profile_update(request: Request, db: Session = Depends(get_db)):
             return redirect("/profile")
         user.email = email
 
-    user.home_city = home_city or None
+    user.home_city = normalize_city_label(home_city) or None
     user.birth_date = birth_date
 
     if telegram_secret_code:
@@ -25328,6 +25361,99 @@ async def cosplan_quick_create(request: Request, db: Session = Depends(get_db)):
             "html": card_html,
         }
     )
+
+
+@app.get("/cosplan/coproplayers", response_class=HTMLResponse)
+def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+
+    current_status = status if status in {"active", "all", "empty"} else "active"
+    all_cards = db.execute(
+        select(CosplanCard)
+        .where(CosplanCard.user_id == user.id)
+        .order_by(CosplanCard.is_completed, CosplanCard.updated_at.desc(), CosplanCard.id.desc())
+    ).scalars().all()
+    alias_to_username, users_by_username, _ = build_user_alias_lookup(db)
+    columns: dict[str, dict[str, Any]] = {}
+
+    def ensure_column(raw_value: str) -> dict[str, Any] | None:
+        normalized = normalize_username(raw_value)
+        if not normalized:
+            return None
+        canonical = alias_to_username.get(normalized.casefold(), normalized)
+        key = canonical.casefold()
+        matched_user = users_by_username.get(key)
+        column = columns.setdefault(
+            key,
+            {
+                "key": canonical,
+                "label": f"@{preferred_user_alias(matched_user)}" if matched_user else f"@{normalized}",
+                "cards": [],
+            },
+        )
+        return column
+
+    for saved_name in get_options(db, user.id, "coproplayer_board"):
+        ensure_column(str(saved_name))
+
+    for card in all_cards:
+        card_people = merge_unique(as_list(card.coproplayers_json), as_list(card.coproplayer_nicks_json))
+        card_people.extend(
+            str(item.get("cosplayer_username") or item.get("cosplayer") or "").strip()
+            for item in as_list(card.project_characters_json)
+            if isinstance(item, dict)
+        )
+        seen_card_columns: set[str] = set()
+        for raw_person in card_people:
+            column = ensure_column(str(raw_person))
+            if not column or column["key"].casefold() in seen_card_columns:
+                continue
+            seen_card_columns.add(column["key"].casefold())
+            column["cards"].append(card)
+
+    needle = q.strip().casefold()
+    visible_columns: list[dict[str, Any]] = []
+    for column in columns.values():
+        if current_status == "active":
+            column["cards"] = [card for card in column["cards"] if not card.is_completed]
+        if current_status == "empty" and column["cards"]:
+            continue
+        searchable = [column["label"]]
+        for card in column["cards"]:
+            searchable.extend([card.character_name or "", card.fandom or ""])
+        if needle and not any(needle in value.casefold() for value in searchable if value):
+            continue
+        visible_columns.append(column)
+    visible_columns.sort(key=lambda item: item["label"].casefold())
+
+    return template_response(
+        request,
+        "cosplan_coproplayers.html",
+        user=user,
+        active_tab="cosplan",
+        columns=visible_columns,
+        q=q,
+        current_status=current_status,
+        **get_cosplan_section_totals(db, user.id),
+    )
+
+
+@app.post("/cosplan/coproplayers")
+async def cosplan_coproplayer_add(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    raw_name = normalize_username(str(form.get("coproplayer", "")))
+    if not raw_name:
+        add_flash(request, "Укажите ник или имя сокосплеера.", "error")
+        return redirect("/cosplan/coproplayers")
+    remember_options(db, user.id, "coproplayer_board", [raw_name[:255]])
+    db.commit()
+    add_flash(request, f"Сокосплеер @{raw_name} добавлен на доску.", "success")
+    return redirect("/cosplan/coproplayers")
 
 
 @app.get("/cosplan/titles", response_class=HTMLResponse)
@@ -27647,7 +27773,7 @@ def save_card_from_form(form: Any, card: CosplanCard, user: User, db: Session) -
     card.planned_festivals_json = festivals
     card.submission_date = parse_date(str(form.get("submission_date", "")))
     card.nominations_json = nominations
-    card.city = str(form.get("city", "")).strip() or None
+    card.city = normalize_city_label(str(form.get("city", ""))) or None
 
     card.photographers_json = photographers
     card.studios_json = studios
@@ -35029,7 +35155,7 @@ def save_project_search_post_from_form(form: Any, post: ProjectSearchPost) -> tu
         status = PROJECT_BOARD_STATUS_ACTIVE
 
     post.fandom = fandom
-    post.city = city or None
+    post.city = normalize_city_label(city) or None
     post.event_date = event_date
     post.event_type = event_type
     post.status = status
@@ -35770,7 +35896,7 @@ def save_master_from_form(form: Any, master: CommunityMaster) -> tuple[bool, str
         return False, "Поле «Подробнее» должно быть не длиннее 2000 символов."
 
     master.nick = nick
-    master.city = city or None
+    master.city = normalize_city_label(city) or None
     master.master_type = master_type
     master.details = details
     master.gallery_json = parse_reference_values(gallery_input)
@@ -36790,7 +36916,7 @@ def save_cosplayer_from_form(form: Any, cosplayer: CommunityCosplayer) -> tuple[
 
     cosplayer.nick = nick
     cosplayer.tg_channel = tg_channel or None
-    cosplayer.city = city or None
+    cosplayer.city = normalize_city_label(city) or None
     cosplayer.favorite_directions = favorite_directions or None
     cosplayer.promo_photos_json = promo_photos
     cosplayer.about_markdown = about_markdown or None
@@ -37237,7 +37363,7 @@ def save_material_place_from_form(form: Any, place: CommunityMaterialPlace) -> t
 
     place.name = name
     place.types_json = types
-    place.city = city or None
+    place.city = normalize_city_label(city) or None
     place.price_level = price_level
     place.address = address or None
     place.link = link or None
@@ -37630,7 +37756,7 @@ def save_studio_from_form(form: Any, studio: CommunityStudio) -> tuple[bool, str
         return False, "Контакт слишком длинный (до 255 символов)."
 
     studio.name = name
-    studio.city = city
+    studio.city = normalize_city_label(city)
     studio.address = address or None
     studio.gallery_json = parse_reference_values(gallery_input)
     studio.contact = contact or None
@@ -37989,7 +38115,7 @@ def save_marketplace_sale_from_form(form: Any, sale: CommunityMarketplaceSale, u
         return False, "Условия доставки должны быть до 5000 символов."
 
     sale.name = name
-    sale.city = city or None
+    sale.city = normalize_city_label(city) or None
     sale.contact = contact
     sale.description = description or None
     sale.gallery_json = gallery
@@ -38042,7 +38168,7 @@ def save_marketplace_search_from_form(form: Any, search_item: CommunityMarketpla
         return False, "Поле «Бюджет» слишком длинное (до 120 символов)."
 
     search_item.name = name
-    search_item.city = city or None
+    search_item.city = normalize_city_label(city) or None
     search_item.description = description or None
     search_item.references_json = references
     search_item.budget = budget or None
