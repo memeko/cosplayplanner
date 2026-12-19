@@ -21,6 +21,7 @@
       <option value="active" {% if current_status == 'active' %}selected{% endif %}>Текущие карточки</option>
       <option value="all" {% if current_status == 'all' %}selected{% endif %}>Все карточки</option>
       <option value="empty" {% if current_status == 'empty' %}selected{% endif %}>Только без планов</option>
+      <option value="hidden" {% if current_status == 'hidden' %}selected{% endif %}>Скрытые карточки</option>
     </select>
     <button type="submit" class="btn">Найти</button>
     {% if q or current_status != 'active' %}<a href="/cosplan/coproplayers" class="btn">Сбросить</a>{% endif %}
@@ -34,17 +35,36 @@
     <header class="coproplayer-column-head">
       <div>
         <h2>{{ column.label }}</h2>
-        <span class="meta">{{ column.cards|length }} карточек</span>
+        <span class="meta">{{ column.cards|length }} карточек{% if column.hidden_count and current_status != 'hidden' %} · скрыто {{ column.hidden_count }}{% endif %}</span>
       </div>
       <a class="btn btn-accent btn-small" href="/cosplan/new?plan_type=personal&coproplayer={{ column.key|urlencode }}">+ Карточка</a>
     </header>
+    {% if current_status != 'hidden' %}
+    <form method="post" action="/cosplan/coproplayers/quick" class="coproplayer-quick-form">
+      <input type="hidden" name="coproplayer" value="{{ column.key }}" />
+      <input type="text" name="title" maxlength="255" required aria-label="Быстрый черновик для {{ column.label }}" placeholder="Персонаж или название" />
+      <button type="submit" class="btn btn-accent btn-small">Добавить</button>
+    </form>
+    {% endif %}
     <div class="coproplayer-card-list">
       {% for card in column.cards %}
-      <a class="coproplayer-project-card" href="/cosplan/{{ card.id }}">
-        <strong>{{ card.character_name }}</strong>
-        <span>{{ card.fandom or "Фандом не указан" }}</span>
-        {% if card.is_completed %}<span class="chip">Завершено</span>{% endif %}
-      </a>
+      <article class="coproplayer-project-card {% if card.is_quick_draft %}quick-draft-card{% endif %}">
+        <a class="coproplayer-project-link" href="/cosplan/{{ card.id }}">
+          <strong>{{ card.character_name }}</strong>
+          <span>{{ card.fandom or "Фандом не указан" }}</span>
+          <span class="actions-inline wrap">
+            {% if card.is_quick_draft %}<span class="chip chip-quick-draft">Нужно заполнить</span>{% endif %}
+            {% if card.is_completed %}<span class="chip">Завершено</span>{% endif %}
+          </span>
+        </a>
+        <form method="post" action="/cosplan/coproplayers/{{ card.id }}/visibility" class="coproplayer-visibility-form">
+          <input type="hidden" name="action" value="{{ 'show' if current_status == 'hidden' else 'hide' }}" />
+          <input type="hidden" name="next" value="/cosplan/coproplayers{% if current_status == 'hidden' %}?status=hidden{% endif %}" />
+          <button type="submit" class="coproplayer-visibility-button" aria-label="{{ 'Вернуть карточку' if current_status == 'hidden' else 'Скрыть карточку' }}">
+            {{ 'Вернуть' if current_status == 'hidden' else 'Скрыть' }}
+          </button>
+        </form>
+      </article>
       {% else %}
       <div class="coproplayer-empty">
         <strong>Планов пока нет</strong>

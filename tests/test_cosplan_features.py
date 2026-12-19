@@ -3,7 +3,12 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.main import build_card_date_conflicts, normalize_city_label
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
+from app.main import build_card_date_conflicts, create_quick_coproplayer_card, normalize_city_label
+from app.models import CosplanCard, User
 
 
 class CosplanFeatureTests(unittest.TestCase):
@@ -46,6 +51,38 @@ class CosplanFeatureTests(unittest.TestCase):
     def test_project_pager_only_collects_sections_after_navigation(self) -> None:
         template = Path("app/templates/cosplan_detail.html").read_text(encoding="utf-8")
         self.assertIn(".cosplan-section-pager ~ section.box", template)
+
+    def test_quick_coproplayer_card_is_saved_as_incomplete_draft(self) -> None:
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        try:
+            user = User(username="owner", email="owner@example.test", password_hash="unused")
+            session.add(user)
+            session.commit()
+            session.refresh(user)
+
+            created = create_quick_coproplayer_card(
+                session,
+                user,
+                title="  Юдзи   Итадори  ",
+                coproplayer="@megumi",
+            )
+            persisted = session.execute(select(CosplanCard).where(CosplanCard.id == created.id)).scalar_one()
+
+            self.assertEqual(persisted.character_name, "Юдзи Итадори")
+            self.assertEqual(persisted.plan_type, "personal")
+            self.assertTrue(persisted.is_quick_draft)
+            self.assertEqual(persisted.coproplayer_nicks_json, ["megumi"])
+        finally:
+            session.close()
+            engine.dispose()
+
+    def test_coproplayer_board_has_hide_restore_and_inline_add_controls(self) -> None:
+        template = Path("app/templates/cosplan_coproplayers.html").read_text(encoding="utf-8")
+        self.assertIn("/cosplan/coproplayers/quick", template)
+        self.assertIn("Скрытые карточки", template)
+        self.assertIn("/visibility", template)
 
 
 if __name__ == "__main__":

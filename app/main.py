@@ -676,6 +676,8 @@ CONTENT_MCP_OAUTH_CODE_GROUP = "content_mcp_oauth_code"
 CONTENT_MCP_SCOPE = "content:drafts"
 CONTENT_MCP_ACCESS_TOKEN_MAX_AGE = 60 * 60
 CONTENT_MCP_REFRESH_TOKEN_MAX_AGE = 60 * 60 * 24 * 90
+COPROPLAYER_BOARD_GROUP = "coproplayer_board"
+COPROPLAYER_HIDDEN_CARD_GROUP = "coproplayer_hidden_card"
 SMM_MANAGER_ROLE_GROUP = "profile_is_smm_manager"
 EVENT_ORGANIZER_ROLE_GROUP = "profile_is_event_organizer"
 CARD_GLOBAL_EDITOR_ROLE_GROUP = "profile_is_card_global_editor"
@@ -19766,7 +19768,7 @@ def get_cosplan_section_totals(db: Session, user_id: int) -> dict[str, int]:
     )
     coproplayer_keys: set[str] = {
         str(value).strip().casefold()
-        for value in get_options(db, user_id, "coproplayer_board")
+        for value in get_options(db, user_id, COPROPLAYER_BOARD_GROUP)
         if str(value).strip()
     }
     user_cards = db.execute(select(CosplanCard).where(CosplanCard.user_id == user_id)).scalars().all()
@@ -25369,7 +25371,12 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
     if not user:
         return redirect("/login")
 
-    current_status = status if status in {"active", "all", "empty"} else "active"
+    current_status = status if status in {"active", "all", "empty", "hidden"} else "active"
+    hidden_card_ids = {
+        int(value)
+        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_CARD_GROUP)
+        if str(value).isdigit()
+    }
     all_cards = db.execute(
         select(CosplanCard)
         .where(CosplanCard.user_id == user.id)
@@ -25395,7 +25402,7 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
         )
         return column
 
-    for saved_name in get_options(db, user.id, "coproplayer_board"):
+    for saved_name in get_options(db, user.id, COPROPLAYER_BOARD_GROUP):
         ensure_column(str(saved_name))
 
     for card in all_cards:
@@ -25416,9 +25423,16 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
     needle = q.strip().casefold()
     visible_columns: list[dict[str, Any]] = []
     for column in columns.values():
+        column["hidden_count"] = sum(1 for card in column["cards"] if int(card.id) in hidden_card_ids)
+        if current_status == "hidden":
+            column["cards"] = [card for card in column["cards"] if int(card.id) in hidden_card_ids]
+        else:
+            column["cards"] = [card for card in column["cards"] if int(card.id) not in hidden_card_ids]
         if current_status == "active":
             column["cards"] = [card for card in column["cards"] if not card.is_completed]
         if current_status == "empty" and column["cards"]:
+            continue
+        if current_status == "hidden" and not column["cards"]:
             continue
         searchable = [column["label"]]
         for card in column["cards"]:
@@ -25450,10 +25464,87 @@ async def cosplan_coproplayer_add(request: Request, db: Session = Depends(get_db
     if not raw_name:
         add_flash(request, "Укажите ник или имя сокосплеера.", "error")
         return redirect("/cosplan/coproplayers")
-    remember_options(db, user.id, "coproplayer_board", [raw_name[:255]])
+    remember_options(db, user.id, COPROPLAYER_BOARD_GROUP, [raw_name[:255]])
     db.commit()
     add_flash(request, f"Сокосплеер @{raw_name} добавлен на доску.", "success")
     return redirect("/cosplan/coproplayers")
+
+
+def create_quick_coproplayer_card(db: Session, user: User, *, title: str, coproplayer: str) -> CosplanCard:
+    card_title = " ".join(str(title or "").strip().split())[:255]
+    raw_coproplayer = normalize_username(coproplayer)
+    if not card_title:
+        raise ValueError("Введите персонажа или название карточки.")
+    if not raw_coproplayer:
+        raise ValueError("Не удалось определить сокосплеера.")
+    alias_to_username, _, _ = build_user_alias_lookup(db)
+    canonical = alias_to_username.get(raw_coproplayer.casefold(), raw_coproplayer)
+    card = CosplanCard(
+        user_id=user.id,
+        character_name=card_title,
+        plan_type="personal",
+        is_quick_draft=True,
+        coproplayers_json=[raw_coproplayer],
+        coproplayer_nicks_json=[canonical],
+    )
+    db.add(card)
+    remember_options(db, user.id, "character", [card_title])
+    remember_options(db, user.id, "coproplayer", [raw_coproplayer, canonical])
+    remember_options(db, user.id, "coproplayer_nick", [canonical])
+    db.commit()
+    db.refresh(card)
+    return card
+
+
+@app.post("/cosplan/coproplayers/quick")
+async def cosplan_coproplayer_quick_add(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    try:
+        create_quick_coproplayer_card(
+            db,
+            user,
+            title=str(form.get("title", "")),
+            coproplayer=str(form.get("coproplayer", "")),
+        )
+    except ValueError as exc:
+        add_flash(request, str(exc), "error")
+    else:
+        add_flash(request, "Черновик добавлен. Карточка требует заполнения.", "success")
+    return redirect("/cosplan/coproplayers")
+
+
+@app.post("/cosplan/coproplayers/{card_id}/visibility")
+async def cosplan_coproplayer_card_visibility(card_id: int, request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    card = db.execute(
+        select(CosplanCard).where(CosplanCard.id == card_id, CosplanCard.user_id == user.id)
+    ).scalar_one_or_none()
+    if not card:
+        add_flash(request, "Карточка не найдена.", "error")
+        return redirect("/cosplan/coproplayers")
+    form = await request.form()
+    action = str(form.get("action", "hide")).strip().lower()
+    hidden_values = [
+        str(value)
+        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_CARD_GROUP)
+        if str(value).isdigit()
+    ]
+    if action == "show":
+        hidden_values = [value for value in hidden_values if int(value) != int(card.id)]
+        message = "Карточка снова показана на доске."
+    else:
+        hidden_values = merge_unique(hidden_values, [str(card.id)])
+        message = "Карточка скрыта с доски сокосплееров."
+    replace_user_option_values(db, user.id, COPROPLAYER_HIDDEN_CARD_GROUP, hidden_values)
+    db.commit()
+    add_flash(request, message, "success")
+    next_url = safe_redirect_target(str(form.get("next", "")), "/cosplan/coproplayers")
+    return redirect(next_url)
 
 
 @app.get("/cosplan/titles", response_class=HTMLResponse)
