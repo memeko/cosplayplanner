@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date, timedelta
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -26,7 +27,7 @@ from app.main import (  # noqa: E402
     content_mcp_sign_payload,
     app,
 )
-from app.models import ContentPlanPost, User, UserOption  # noqa: E402
+from app.models import ContentPlanPost, FestivalNotification, HomeNews, User, UserOption  # noqa: E402
 
 
 def mcp_request(token: str, payload: dict) -> Request:
@@ -87,7 +88,19 @@ class ContentMcpTests(unittest.TestCase):
         payload = json.loads(response.body)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload["result"]["tools"][0]["name"], "create_content_draft")
+        self.assertEqual(
+            [tool["name"] for tool in payload["result"]["tools"]],
+            [
+                "create_content_draft",
+                "create_cosplan_card",
+                "search_cosplan_cards",
+                "create_festival_card",
+                "search_festival_cards",
+                "get_home_feed",
+                "get_notifications",
+                "get_post_ideas",
+            ],
+        )
 
     def test_creates_sanitized_warehouse_draft(self) -> None:
         response = self.call(
@@ -124,6 +137,124 @@ class ContentMcpTests(unittest.TestCase):
             f'resource_metadata="{APP_BASE_URL}/.well-known/oauth-protected-resource/mcp"',
             response.headers["www-authenticate"],
         )
+
+    def test_creates_and_finds_cosplan_card(self) -> None:
+        create_response = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_cosplan_card",
+                    "arguments": {
+                        "character_name": "Фрирен",
+                        "fandom": "Sousou no Frieren",
+                        "notes": "Зимний образ",
+                        "planned_festivals": ["Фандом Фест"],
+                        "reference_urls": ["https://example.test/frieren.jpg"],
+                    },
+                },
+            }
+        )
+        created = json.loads(create_response.body)["result"]["structuredContent"]
+        search_response = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "search_cosplan_cards", "arguments": {"query": "frieren"}},
+            }
+        )
+        found = json.loads(search_response.body)["result"]["structuredContent"]
+
+        self.assertEqual(created["character_name"], "Фрирен")
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["items"][0]["id"], created["id"])
+
+    def test_creates_and_finds_personal_festival_card(self) -> None:
+        create_response = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_festival_card",
+                    "arguments": {
+                        "name": "Фандом Фест 2027",
+                        "city": "Москва",
+                        "event_date": "2027-06-10",
+                        "event_end_date": "2027-06-11",
+                        "submission_deadline": "2027-05-01",
+                        "is_going": True,
+                    },
+                },
+            }
+        )
+        created = json.loads(create_response.body)["result"]["structuredContent"]
+        search_response = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_festival_cards",
+                    "arguments": {"scope": "mine", "query": "фандом", "days": 3650},
+                },
+            }
+        )
+        found = json.loads(search_response.body)["result"]["structuredContent"]
+
+        self.assertEqual(created["city"], "Москва")
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["items"][0]["id"], created["id"])
+
+    def test_reads_home_notifications_and_post_ideas(self) -> None:
+        tomorrow = date.today() + timedelta(days=1)
+        self.session.add(HomeNews(author_id=self.user.id, body="Обновление главной"))
+        self.session.add(
+            FestivalNotification(
+                user_id=self.user.id,
+                from_user_id=None,
+                message="Проверить дедлайн заявки",
+                is_read=False,
+            )
+        )
+        self.session.add(
+            ContentPlanPost(
+                user_id=self.user.id,
+                title="Запланированный пост",
+                publish_date=tomorrow,
+                rubric="Тест",
+                status="draft",
+            )
+        )
+        self.session.commit()
+
+        home_response = self.call(
+            {
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "get_home_feed", "arguments": {"limit": 5}},
+            }
+        )
+        notifications_response = self.call(
+            {
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": {"name": "get_notifications", "arguments": {}},
+            }
+        )
+        ideas_response = self.call(
+            {
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": {"name": "get_post_ideas", "arguments": {}},
+            }
+        )
+        home = json.loads(home_response.body)["result"]["structuredContent"]
+        notifications = json.loads(notifications_response.body)["result"]["structuredContent"]
+        ideas = json.loads(ideas_response.body)["result"]["structuredContent"]
+
+        self.assertEqual(home["news"][0]["body"], "Обновление главной")
+        self.assertEqual(notifications["items"][0]["message"], "Проверить дедлайн заявки")
+        self.assertTrue(any(item["title"] == "Запланированный пост" for item in ideas["items"]))
 
     def test_oauth_discovery_and_access_token(self) -> None:
         resource_metadata = json.loads(content_mcp_protected_resource_metadata().body)

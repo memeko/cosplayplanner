@@ -673,7 +673,7 @@ CONTENT_PLAN_ACCESS_VERIFIED_GROUP = "content_plan_brfox_subscription_verified_a
 CONTENT_AI_ASSISTANT_USAGE_GROUP = "content_ai_assistant_usage"
 CONTENT_MCP_TOKEN_HASH_GROUP = "content_mcp_token_hash"
 CONTENT_MCP_OAUTH_CODE_GROUP = "content_mcp_oauth_code"
-CONTENT_MCP_SCOPE = "content:drafts"
+CONTENT_MCP_SCOPE = "planner:manage"
 CONTENT_MCP_ACCESS_TOKEN_MAX_AGE = 60 * 60
 CONTENT_MCP_REFRESH_TOKEN_MAX_AGE = 60 * 60 * 24 * 90
 COPROPLAYER_BOARD_GROUP = "coproplayer_board"
@@ -33186,6 +33186,322 @@ def content_mcp_stream_probe(request: Request, db: Session = Depends(get_db)):
     )
 
 
+def content_mcp_cosplan_payload(card: CosplanCard) -> dict[str, Any]:
+    return {
+        "id": int(card.id),
+        "character_name": card.character_name or "",
+        "fandom": card.fandom or "",
+        "notes": str(card.notes or "")[:4000],
+        "plan_type": card.plan_type or "personal",
+        "status_percent": int(card.status_percent or 0),
+        "project_deadline": card.project_deadline.isoformat() if card.project_deadline else None,
+        "photoset_date": card.photoset_date.isoformat() if card.photoset_date else None,
+        "planned_festivals": [str(item) for item in as_list(card.planned_festivals_json)],
+        "is_quick_draft": bool(card.is_quick_draft),
+        "url": f"{APP_BASE_URL}/cosplan/{card.id}",
+    }
+
+
+def content_mcp_festival_payload(festival: Festival, *, owner_id: int | None = None) -> dict[str, Any]:
+    include_personal = owner_id is not None and int(festival.user_id) == int(owner_id)
+    return {
+        "id": int(festival.id),
+        "name": festival.name or "",
+        "city": festival.city or "",
+        "event_date": festival.event_date.isoformat() if festival.event_date else None,
+        "event_end_date": festival.event_end_date.isoformat() if festival.event_end_date else None,
+        "submission_deadline": festival.submission_deadline.isoformat() if festival.submission_deadline else None,
+        "source_url": festival.url or "",
+        "is_going": bool(festival.is_going) if include_personal else False,
+        "shared_note": str(festival.shared_note or "")[:4000] if include_personal else "",
+        "url": f"{APP_BASE_URL}/festivals/{festival.id}/card",
+    }
+
+
+def content_mcp_create_cosplan(db: Session, owner: User, arguments: dict[str, Any]) -> CosplanCard:
+    character_name = str(arguments.get("character_name") or "").strip()
+    if not character_name:
+        raise ValueError("Укажите имя персонажа или название косплана.")
+    if len(character_name) > 255:
+        raise ValueError("Имя персонажа должно быть не длиннее 255 символов.")
+    fandom = str(arguments.get("fandom") or "").strip()
+    notes = str(arguments.get("notes") or "").strip()
+    if len(fandom) > 255:
+        raise ValueError("Название фандома должно быть не длиннее 255 символов.")
+    if len(notes) > 10_000:
+        raise ValueError("Заметка должна быть не длиннее 10 000 символов.")
+    plan_type = str(arguments.get("plan_type") or "personal").strip().lower()
+    if plan_type not in {"personal", "project"}:
+        raise ValueError("plan_type должен быть personal или project.")
+    raw_deadline = str(arguments.get("project_deadline") or "").strip()
+    project_deadline = parse_date(raw_deadline) if raw_deadline else None
+    if raw_deadline and not project_deadline:
+        raise ValueError("Дедлайн должен быть в формате ГГГГ-ММ-ДД.")
+    raw_references = arguments.get("reference_urls") or []
+    if not isinstance(raw_references, list):
+        raise ValueError("reference_urls должен быть массивом ссылок.")
+    reference_urls = [
+        str(item).strip()[:2000]
+        for item in raw_references[:20]
+        if str(item or "").strip().lower().startswith(("https://", "http://"))
+    ]
+    raw_festivals = arguments.get("planned_festivals") or []
+    if not isinstance(raw_festivals, list):
+        raise ValueError("planned_festivals должен быть массивом названий.")
+    planned_festivals = merge_unique([str(item).strip()[:255] for item in raw_festivals[:20] if str(item).strip()])
+    card = CosplanCard(
+        user_id=owner.id,
+        character_name=character_name,
+        fandom=fandom or None,
+        notes=notes or None,
+        plan_type=plan_type,
+        project_deadline=project_deadline,
+        planned_festivals_json=planned_festivals,
+        references_json=reference_urls,
+        is_quick_draft=True,
+        status_percent=0,
+    )
+    if plan_type == "project":
+        clear_personal_fields_from_group_card(card)
+    db.add(card)
+    remember_options(db, owner.id, "character", [character_name])
+    remember_options(db, owner.id, "fandom", [fandom] if fandom else [])
+    remember_options(db, owner.id, "festival", planned_festivals)
+    db.commit()
+    db.refresh(card)
+    return card
+
+
+def content_mcp_search_cosplans(db: Session, owner: User, arguments: dict[str, Any]) -> list[CosplanCard]:
+    query = str(arguments.get("query") or "").strip().casefold()
+    try:
+        limit = max(1, min(int(arguments.get("limit") or 10), 20))
+    except (TypeError, ValueError):
+        raise ValueError("limit должен быть целым числом от 1 до 20.")
+    cards = db.execute(
+        select(CosplanCard)
+        .where(CosplanCard.user_id == owner.id, CosplanCard.is_shared_copy.is_(False))
+        .order_by(CosplanCard.updated_at.desc(), CosplanCard.id.desc())
+    ).scalars().all()
+    if query:
+        cards = [
+            card for card in cards
+            if query in " ".join(
+                [
+                    card.character_name or "",
+                    card.fandom or "",
+                    card.notes or "",
+                    " ".join(str(item) for item in as_list(card.planned_festivals_json)),
+                ]
+            ).casefold()
+        ]
+    return cards[:limit]
+
+
+def content_mcp_create_festival(db: Session, owner: User, arguments: dict[str, Any]) -> Festival:
+    name = str(arguments.get("name") or "").strip()
+    if not name:
+        raise ValueError("Укажите название фестиваля.")
+    if len(name) > 255:
+        raise ValueError("Название фестиваля должно быть не длиннее 255 символов.")
+    city = normalize_city_label(str(arguments.get("city") or ""))
+    if len(city) > 255:
+        raise ValueError("Название города должно быть не длиннее 255 символов.")
+    parsed_dates: dict[str, date | None] = {}
+    for field in ("event_date", "event_end_date", "submission_deadline"):
+        raw_value = str(arguments.get(field) or "").strip()
+        parsed_dates[field] = parse_date(raw_value) if raw_value else None
+        if raw_value and not parsed_dates[field]:
+            raise ValueError(f"{field} должен быть в формате ГГГГ-ММ-ДД.")
+    if parsed_dates["event_end_date"] and not parsed_dates["event_date"]:
+        raise ValueError("event_end_date можно указать только вместе с event_date.")
+    if (
+        parsed_dates["event_date"]
+        and parsed_dates["event_end_date"]
+        and parsed_dates["event_end_date"] < parsed_dates["event_date"]
+    ):
+        raise ValueError("Дата окончания не может быть раньше даты начала.")
+    source_url = str(arguments.get("url") or "").strip()
+    if source_url and not source_url.lower().startswith(("https://", "http://")):
+        raise ValueError("url должен начинаться с http:// или https://.")
+    shared_note = str(arguments.get("notes") or "").strip()
+    if len(shared_note) > 10_000:
+        raise ValueError("Заметка должна быть не длиннее 10 000 символов.")
+    festival = Festival(
+        user_id=owner.id,
+        name=name,
+        city=city or None,
+        url=source_url[:2000] or None,
+        event_date=parsed_dates["event_date"],
+        event_end_date=parsed_dates["event_end_date"],
+        submission_deadline=parsed_dates["submission_deadline"],
+        is_going=bool(arguments.get("is_going", False)),
+        shared_note=shared_note or None,
+    )
+    db.add(festival)
+    db.flush()
+    notify_admin_about_similar_festival_names(
+        db,
+        name=festival.name,
+        city=festival.city,
+        event_date=festival.event_date,
+        exclude_festival_id=festival.id,
+    )
+    remember_options(db, owner.id, "festival", [name])
+    db.commit()
+    db.refresh(festival)
+    return festival
+
+
+def content_mcp_search_festivals(db: Session, owner: User, arguments: dict[str, Any]) -> list[Festival]:
+    query = str(arguments.get("query") or "").strip().casefold()
+    city = str(arguments.get("city") or "").strip()
+    scope = str(arguments.get("scope") or "public").strip().lower()
+    if scope not in {"public", "mine"}:
+        raise ValueError("scope должен быть public или mine.")
+    try:
+        days = max(1, min(int(arguments.get("days") or 365), 3650))
+        limit = max(1, min(int(arguments.get("limit") or 10), 20))
+    except (TypeError, ValueError):
+        raise ValueError("days и limit должны быть целыми числами.")
+    if scope == "public":
+        festivals = bot_public_festivals(db, city=city, days=days)
+    else:
+        today = bot_local_today()
+        festivals = db.execute(
+            select(Festival).where(
+                Festival.user_id == owner.id,
+                Festival.event_date.is_not(None),
+                Festival.event_date >= today,
+                Festival.event_date <= today + timedelta(days=days - 1),
+            )
+        ).scalars().all()
+        if city:
+            normalized_city = " ".join(city.split()).casefold()
+            festivals = [
+                item for item in festivals
+                if " ".join(str(item.city or "").split()).casefold() == normalized_city
+            ]
+        festivals = sorted(
+            festivals,
+            key=lambda item: (item.event_date or date.max, (item.city or "").casefold(), (item.name or "").casefold()),
+        )
+    if bool(arguments.get("only_going", False)):
+        festivals = [item for item in festivals if item.user_id == owner.id and item.is_going]
+    if query:
+        festivals = [
+            item for item in festivals
+            if query in " ".join([item.name or "", item.city or "", item.shared_note or ""]).casefold()
+        ]
+    return festivals[:limit]
+
+
+def content_mcp_home_feed(db: Session, owner: User, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        limit = max(1, min(int(arguments.get("limit") or 10), 40))
+    except (TypeError, ValueError):
+        raise ValueError("limit должен быть целым числом от 1 до 40.")
+    today = bot_local_today()
+    news_rows = db.execute(
+        select(HomeNews).order_by(HomeNews.created_at.desc(), HomeNews.id.desc()).limit(limit)
+    ).scalars().all()
+    users_with_birthdays = db.execute(select(User).where(User.birth_date.is_not(None))).scalars().all()
+    birthdays = upcoming_user_birthdays_this_week(users_with_birthdays, today)
+    info_events = weekly_infopovods(today)
+    week_summary = build_home_week_summary(db, owner, today)
+    return {
+        "news": [
+            {
+                "id": int(item.id),
+                "body": str(item.body or "")[:10_000],
+                "plaque_text": item.plaque_text or "",
+                "plaque_tone": item.plaque_tone or "violet",
+                "image_url": item.image_url or "",
+                "image_link_url": item.image_link_url or "",
+                "created_at": item.created_at.isoformat() if item.created_at else None,
+            }
+            for item in news_rows
+        ],
+        "info_events": [
+            {
+                "date": item["date"].isoformat() if isinstance(item.get("date"), date) else None,
+                "title": str(item.get("title") or ""),
+                "country": str(item.get("country") or ""),
+                "note": str(item.get("note") or ""),
+            }
+            for item in info_events
+        ],
+        "birthdays": [
+            {
+                "date": item["date"].isoformat() if isinstance(item.get("date"), date) else None,
+                "user": f"@{item.get('display_nick')}",
+            }
+            for item in birthdays
+        ],
+        "week": {
+            "start": week_summary["start"].isoformat(),
+            "end": week_summary["end"].isoformat(),
+            "planned_posts_count": int(week_summary["planned_posts_count"]),
+            "items": [
+                {
+                    **item,
+                    "date": item["date"].isoformat() if isinstance(item.get("date"), date) else None,
+                    "url": f"{APP_BASE_URL}{item['url']}" if str(item.get("url") or "").startswith("/") else str(item.get("url") or ""),
+                }
+                for item in week_summary["items"]
+            ],
+        },
+    }
+
+
+def content_mcp_notifications(db: Session, owner: User, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        limit = max(1, min(int(arguments.get("limit") or 20), 60))
+    except (TypeError, ValueError):
+        raise ValueError("limit должен быть целым числом от 1 до 60.")
+    include_read = bool(arguments.get("include_read", False))
+    rows = db.execute(
+        select(FestivalNotification)
+        .where(FestivalNotification.user_id == owner.id)
+        .order_by(FestivalNotification.created_at.desc(), FestivalNotification.id.desc())
+        .limit(300)
+    ).scalars().all()
+    result: list[dict[str, Any]] = []
+    for note in rows:
+        if is_pigeon_message(note.message) or (note.is_read and not include_read):
+            continue
+        sender = db.get(User, note.from_user_id) if note.from_user_id else None
+        result.append(
+            {
+                "id": int(note.id),
+                "message": str(note.message or "")[:10_000],
+                "is_read": bool(note.is_read),
+                "sender": f"@{preferred_user_alias(sender)}" if sender else "Система",
+                "source_card_id": int(note.source_card_id) if note.source_card_id else None,
+                "source_card_url": f"{APP_BASE_URL}/cosplan/{note.source_card_id}" if note.source_card_id else "",
+                "created_at": note.created_at.isoformat() if note.created_at else None,
+            }
+        )
+        if len(result) >= limit:
+            break
+    return {"items": result, "count": len(result), "unread_only": not include_read}
+
+
+def content_mcp_post_ideas(db: Session, owner: User, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        limit = max(1, min(int(arguments.get("limit") or 15), 15))
+    except (TypeError, ValueError):
+        raise ValueError("limit должен быть целым числом от 1 до 15.")
+    rows = bot_post_ideas(db, owner)[:limit]
+    return {
+        "items": [
+            {"date": item_date.isoformat(), "kind": kind, "title": title}
+            for item_date, kind, title in rows
+        ],
+        "count": len(rows),
+    }
+
+
 def content_mcp_create_draft(db: Session, owner: User, arguments: dict[str, Any]) -> ContentPlanPost:
     title = str(arguments.get("title") or "").strip()
     if not title:
@@ -33341,19 +33657,161 @@ async def content_mcp_endpoint(request: Request, db: Session = Depends(get_db)):
                             "required": ["title", "body"],
                             "additionalProperties": False,
                         },
-                    }
+                    },
+                    {
+                        "name": "create_cosplan_card",
+                        "description": "Создаёт личную или проектную карточку косплана пользователя.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "character_name": {"type": "string", "description": "Имя персонажа или название косплана"},
+                                "fandom": {"type": "string", "description": "Фандом"},
+                                "notes": {"type": "string", "description": "Заметки к карточке"},
+                                "plan_type": {"type": "string", "enum": ["personal", "project"], "default": "personal"},
+                                "project_deadline": {"type": "string", "format": "date"},
+                                "planned_festivals": {"type": "array", "maxItems": 20, "items": {"type": "string"}},
+                                "reference_urls": {"type": "array", "maxItems": 20, "items": {"type": "string", "format": "uri"}},
+                            },
+                            "required": ["character_name"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "search_cosplan_cards",
+                        "description": "Ищет личные карточки коспланов по персонажу, фандому, заметкам или фестивалю.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string", "description": "Необязательная строка поиска; без неё вернутся последние карточки"},
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "create_festival_card",
+                        "description": "Создаёт личную карточку фестиваля.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "description": "Название фестиваля"},
+                                "city": {"type": "string", "description": "Город"},
+                                "event_date": {"type": "string", "format": "date", "description": "Дата начала"},
+                                "event_end_date": {"type": "string", "format": "date", "description": "Дата окончания"},
+                                "submission_deadline": {"type": "string", "format": "date", "description": "Дедлайн подачи заявки"},
+                                "url": {"type": "string", "format": "uri", "description": "Ссылка на источник"},
+                                "notes": {"type": "string", "description": "Личная заметка"},
+                                "is_going": {"type": "boolean", "default": False, "description": "Пользователь собирается на фестиваль"},
+                            },
+                            "required": ["name"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "search_festival_cards",
+                        "description": "Ищет будущие фестивали в общей базе или личных карточках, как команды фестивального бота.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string", "description": "Поиск по названию, городу и заметке"},
+                                "city": {"type": "string", "description": "Точное название города"},
+                                "scope": {"type": "string", "enum": ["public", "mine"], "default": "public"},
+                                "days": {"type": "integer", "minimum": 1, "maximum": 3650, "default": 365},
+                                "only_going": {"type": "boolean", "default": False},
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "get_home_feed",
+                        "description": "Возвращает новости, инфоповоды, ближайшие дни рождения и недельную сводку с главной страницы.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 40, "default": 10, "description": "Количество новостей"},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "get_notifications",
+                        "description": "Возвращает личные оповещения пользователя; переписка «Почтовых голубей» не раскрывается.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "include_read": {"type": "boolean", "default": False, "description": "Включить уже прочитанные оповещения"},
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 60, "default": 20},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "get_post_ideas",
+                        "description": "Возвращает предложения по постам из контент-плана, рекомендаций, дедлайнов, репетиций и дней рождения, как команда бота /post_ideas.",
+                        "_meta": {"securitySchemes": [{"type": "oauth2", "scopes": [CONTENT_MCP_SCOPE]}]},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 15, "default": 15},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
                 ]
             },
         )
     if method == "tools/call":
         params = payload.get("params") or {}
-        if not isinstance(params, dict) or params.get("name") != "create_content_draft":
+        tool_name = str(params.get("name") or "") if isinstance(params, dict) else ""
+        if tool_name not in {
+            "create_content_draft", "create_cosplan_card", "search_cosplan_cards",
+            "create_festival_card", "search_festival_cards", "get_home_feed",
+            "get_notifications", "get_post_ideas",
+        }:
             return content_mcp_jsonrpc_error(request_id, -32602, "Неизвестный MCP-инструмент.")
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):
             return content_mcp_jsonrpc_error(request_id, -32602, "Аргументы должны быть объектом.")
         try:
-            post = content_mcp_create_draft(db, owner, arguments)
+            if tool_name == "create_content_draft":
+                post = content_mcp_create_draft(db, owner, arguments)
+                result_payload = {"ok": True, "id": post.id, "title": post.title}
+                result_text = f"Черновик «{post.title}» добавлен в Склад (ID {post.id})."
+            elif tool_name == "create_cosplan_card":
+                card = content_mcp_create_cosplan(db, owner, arguments)
+                result_payload = content_mcp_cosplan_payload(card)
+                result_text = f"Карточка косплана «{card.character_name}» создана (ID {card.id})."
+            elif tool_name == "search_cosplan_cards":
+                cards = content_mcp_search_cosplans(db, owner, arguments)
+                result_payload = {"items": [content_mcp_cosplan_payload(card) for card in cards], "count": len(cards)}
+                result_text = f"Найдено карточек косплана: {len(cards)}."
+            elif tool_name == "create_festival_card":
+                festival = content_mcp_create_festival(db, owner, arguments)
+                result_payload = content_mcp_festival_payload(festival, owner_id=owner.id)
+                result_text = f"Карточка фестиваля «{festival.name}» создана (ID {festival.id})."
+            elif tool_name == "search_festival_cards":
+                festivals = content_mcp_search_festivals(db, owner, arguments)
+                result_payload = {
+                    "items": [content_mcp_festival_payload(item, owner_id=owner.id) for item in festivals],
+                    "count": len(festivals),
+                }
+                result_text = f"Найдено карточек фестивалей: {len(festivals)}."
+            elif tool_name == "get_home_feed":
+                result_payload = content_mcp_home_feed(db, owner, arguments)
+                result_text = f"Получено новостей: {len(result_payload['news'])}."
+            elif tool_name == "get_notifications":
+                result_payload = content_mcp_notifications(db, owner, arguments)
+                result_text = f"Получено оповещений: {result_payload['count']}."
+            else:
+                result_payload = content_mcp_post_ideas(db, owner, arguments)
+                result_text = f"Подготовлено предложений по постам: {result_payload['count']}."
         except ValueError as exc:
             return content_mcp_jsonrpc_result(
                 request_id,
@@ -33362,8 +33820,8 @@ async def content_mcp_endpoint(request: Request, db: Session = Depends(get_db)):
         return content_mcp_jsonrpc_result(
             request_id,
             {
-                "content": [{"type": "text", "text": f"Черновик «{post.title}» добавлен в Склад (ID {post.id})."}],
-                "structuredContent": {"ok": True, "id": post.id, "title": post.title},
+                "content": [{"type": "text", "text": result_text}],
+                "structuredContent": result_payload,
                 "isError": False,
             },
         )
