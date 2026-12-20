@@ -678,6 +678,7 @@ CONTENT_MCP_ACCESS_TOKEN_MAX_AGE = 60 * 60
 CONTENT_MCP_REFRESH_TOKEN_MAX_AGE = 60 * 60 * 24 * 90
 COPROPLAYER_BOARD_GROUP = "coproplayer_board"
 COPROPLAYER_HIDDEN_CARD_GROUP = "coproplayer_hidden_card"
+COPROPLAYER_HIDDEN_PERSON_GROUP = "coproplayer_hidden_person"
 SMM_MANAGER_ROLE_GROUP = "profile_is_smm_manager"
 EVENT_ORGANIZER_ROLE_GROUP = "profile_is_event_organizer"
 CARD_GLOBAL_EDITOR_ROLE_GROUP = "profile_is_card_global_editor"
@@ -25366,16 +25367,27 @@ async def cosplan_quick_create(request: Request, db: Session = Depends(get_db)):
 
 
 @app.get("/cosplan/coproplayers", response_class=HTMLResponse)
-def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", db: Session = Depends(get_db)):
+def cosplan_coproplayers(
+    request: Request,
+    q: str = "",
+    status: str = "active",
+    page: int = 1,
+    db: Session = Depends(get_db),
+):
     user = current_user(request, db)
     if not user:
         return redirect("/login")
 
-    current_status = status if status in {"active", "all", "empty", "hidden"} else "active"
+    current_status = status if status in {"active", "all", "empty", "hidden", "hidden_people"} else "active"
     hidden_card_ids = {
         int(value)
         for value in get_options(db, user.id, COPROPLAYER_HIDDEN_CARD_GROUP)
         if str(value).isdigit()
+    }
+    hidden_people = {
+        normalize_username(str(value)).casefold()
+        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP)
+        if normalize_username(str(value))
     }
     all_cards = db.execute(
         select(CosplanCard)
@@ -25384,12 +25396,15 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
     ).scalars().all()
     alias_to_username, users_by_username, _ = build_user_alias_lookup(db)
     columns: dict[str, dict[str, Any]] = {}
+    own_username = normalize_username(user.username).casefold()
 
     def ensure_column(raw_value: str) -> dict[str, Any] | None:
         normalized = normalize_username(raw_value)
         if not normalized:
             return None
         canonical = alias_to_username.get(normalized.casefold(), normalized)
+        if canonical.casefold() == own_username:
+            return None
         key = canonical.casefold()
         matched_user = users_by_username.get(key)
         column = columns.setdefault(
@@ -25423,12 +25438,18 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
     needle = q.strip().casefold()
     visible_columns: list[dict[str, Any]] = []
     for column in columns.values():
+        person_is_hidden = column["key"].casefold() in hidden_people
+        if current_status == "hidden_people":
+            if not person_is_hidden:
+                continue
+        elif person_is_hidden:
+            continue
         column["hidden_count"] = sum(1 for card in column["cards"] if int(card.id) in hidden_card_ids)
         if current_status == "hidden":
             column["cards"] = [card for card in column["cards"] if int(card.id) in hidden_card_ids]
         else:
             column["cards"] = [card for card in column["cards"] if int(card.id) not in hidden_card_ids]
-        if current_status == "active":
+        if current_status in {"active", "hidden_people"}:
             column["cards"] = [card for card in column["cards"] if not card.is_completed]
         if current_status == "empty" and column["cards"]:
             continue
@@ -25441,6 +25462,16 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
             continue
         visible_columns.append(column)
     visible_columns.sort(key=lambda item: item["label"].casefold())
+    move_targets = [
+        {"key": column["key"], "label": column["label"]}
+        for column in sorted(columns.values(), key=lambda item: item["label"].casefold())
+    ]
+    per_page = 8
+    total_columns = len(visible_columns)
+    page_count = max(1, (total_columns + per_page - 1) // per_page)
+    current_page = max(1, min(int(page or 1), page_count))
+    page_start = (current_page - 1) * per_page
+    visible_columns = visible_columns[page_start : page_start + per_page]
 
     return template_response(
         request,
@@ -25450,6 +25481,10 @@ def cosplan_coproplayers(request: Request, q: str = "", status: str = "active", 
         columns=visible_columns,
         q=q,
         current_status=current_status,
+        current_page=current_page,
+        page_count=page_count,
+        total_columns=total_columns,
+        move_targets=move_targets,
         **get_cosplan_section_totals(db, user.id),
     )
 
@@ -25464,10 +25499,50 @@ async def cosplan_coproplayer_add(request: Request, db: Session = Depends(get_db
     if not raw_name:
         add_flash(request, "Укажите ник или имя сокосплеера.", "error")
         return redirect("/cosplan/coproplayers")
-    remember_options(db, user.id, COPROPLAYER_BOARD_GROUP, [raw_name[:255]])
+    alias_to_username, _, _ = build_user_alias_lookup(db)
+    canonical_name = alias_to_username.get(raw_name.casefold(), raw_name)
+    if canonical_name.casefold() == normalize_username(user.username).casefold():
+        add_flash(request, "Нельзя добавить себя в сокосплееры.", "error")
+        return redirect("/cosplan/coproplayers")
+    remember_options(db, user.id, COPROPLAYER_BOARD_GROUP, [canonical_name[:255]])
+    hidden_people = [
+        str(value)
+        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP)
+        if normalize_username(str(value)).casefold() != canonical_name.casefold()
+    ]
+    replace_user_option_values(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP, hidden_people)
     db.commit()
     add_flash(request, f"Сокосплеер @{raw_name} добавлен на доску.", "success")
     return redirect("/cosplan/coproplayers")
+
+
+@app.post("/cosplan/coproplayers/visibility")
+async def cosplan_coproplayer_visibility(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    form = await request.form()
+    raw_name = normalize_username(str(form.get("coproplayer", "")))
+    if not raw_name:
+        add_flash(request, "Не удалось определить сокосплеера.", "error")
+        return redirect("/cosplan/coproplayers")
+    action = str(form.get("action", "hide")).strip().lower()
+    hidden_people = [
+        normalize_username(str(value))
+        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP)
+        if normalize_username(str(value))
+    ]
+    if action == "show":
+        hidden_people = [value for value in hidden_people if value.casefold() != raw_name.casefold()]
+        message = f"Сокосплеер @{raw_name} снова показан на доске."
+    else:
+        hidden_people = merge_unique(hidden_people, [raw_name])
+        message = f"Сокосплеер @{raw_name} скрыт с доски."
+    replace_user_option_values(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP, hidden_people)
+    db.commit()
+    add_flash(request, message, "success")
+    next_url = safe_redirect_target(str(form.get("next", "")), "/cosplan/coproplayers")
+    return redirect(next_url)
 
 
 def create_quick_coproplayer_card(db: Session, user: User, *, title: str, coproplayer: str) -> CosplanCard:
@@ -25479,6 +25554,8 @@ def create_quick_coproplayer_card(db: Session, user: User, *, title: str, coprop
         raise ValueError("Не удалось определить сокосплеера.")
     alias_to_username, _, _ = build_user_alias_lookup(db)
     canonical = alias_to_username.get(raw_coproplayer.casefold(), raw_coproplayer)
+    if canonical.casefold() == normalize_username(user.username).casefold():
+        raise ValueError("Нельзя добавить себя в сокосплееры.")
     card = CosplanCard(
         user_id=user.id,
         character_name=card_title,
@@ -25543,6 +25620,93 @@ async def cosplan_coproplayer_card_visibility(card_id: int, request: Request, db
     replace_user_option_values(db, user.id, COPROPLAYER_HIDDEN_CARD_GROUP, hidden_values)
     db.commit()
     add_flash(request, message, "success")
+    next_url = safe_redirect_target(str(form.get("next", "")), "/cosplan/coproplayers")
+    return redirect(next_url)
+
+
+def move_card_between_coproplayers(
+    db: Session,
+    user: User,
+    card: CosplanCard,
+    *,
+    source: str,
+    target: str,
+) -> None:
+    source_name = normalize_username(source)
+    target_name = normalize_username(target)
+    if not source_name or not target_name or source_name.casefold() == target_name.casefold():
+        raise ValueError("Выберите другого сокосплеера.")
+    alias_to_username, _, _ = build_user_alias_lookup(db)
+    source_canonical = alias_to_username.get(source_name.casefold(), source_name)
+    target_canonical = alias_to_username.get(target_name.casefold(), target_name)
+    if target_canonical.casefold() == normalize_username(user.username).casefold():
+        raise ValueError("Нельзя перенести карточку к себе как к сокосплееру.")
+
+    linked_coproplayers = {
+        alias_to_username.get(normalized.casefold(), normalized).casefold()
+        for value in [*as_list(card.coproplayers_json), *as_list(card.coproplayer_nicks_json)]
+        if (normalized := normalize_username(str(value)))
+    }
+    if source_canonical.casefold() not in linked_coproplayers:
+        raise ValueError("Карточка не связана с выбранным сокосплеером.")
+
+    def without_source(values: list[Any]) -> list[str]:
+        result: list[str] = []
+        for value in values:
+            normalized = normalize_username(str(value))
+            canonical = alias_to_username.get(normalized.casefold(), normalized) if normalized else ""
+            if canonical.casefold() != source_canonical.casefold():
+                result.append(str(value))
+        return result
+
+    card.coproplayers_json = merge_unique(without_source(as_list(card.coproplayers_json)), [target_name])
+    card.coproplayer_nicks_json = merge_unique(
+        without_source(as_list(card.coproplayer_nicks_json)),
+        [target_canonical],
+    )
+    project_rows: list[Any] = []
+    for raw_item in as_list(card.project_characters_json):
+        if not isinstance(raw_item, dict):
+            project_rows.append(raw_item)
+            continue
+        item = dict(raw_item)
+        raw_cosplayer = str(item.get("cosplayer_username") or item.get("cosplayer") or "")
+        normalized = normalize_username(raw_cosplayer)
+        canonical = alias_to_username.get(normalized.casefold(), normalized) if normalized else ""
+        if canonical.casefold() == source_canonical.casefold():
+            item["cosplayer_username"] = target_canonical
+            if "cosplayer" in item:
+                item["cosplayer"] = target_name
+        project_rows.append(item)
+    card.project_characters_json = project_rows
+    remember_options(db, user.id, COPROPLAYER_BOARD_GROUP, [target_canonical])
+
+
+@app.post("/cosplan/coproplayers/cards/{card_id}/move")
+async def cosplan_coproplayer_card_move(card_id: int, request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    card = db.execute(
+        select(CosplanCard).where(CosplanCard.id == card_id, CosplanCard.user_id == user.id)
+    ).scalar_one_or_none()
+    if not card:
+        add_flash(request, "Карточка не найдена.", "error")
+        return redirect("/cosplan/coproplayers")
+    form = await request.form()
+    try:
+        move_card_between_coproplayers(
+            db,
+            user,
+            card,
+            source=str(form.get("source", "")),
+            target=str(form.get("target", "")),
+        )
+    except ValueError as exc:
+        add_flash(request, str(exc), "error")
+    else:
+        db.commit()
+        add_flash(request, "Карточка перенесена к другому сокосплееру.", "success")
     next_url = safe_redirect_target(str(form.get("next", "")), "/cosplan/coproplayers")
     return redirect(next_url)
 
