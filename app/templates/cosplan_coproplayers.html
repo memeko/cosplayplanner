@@ -36,7 +36,10 @@
     <header class="coproplayer-column-head">
       <div>
         <h2>{{ column.label }}</h2>
-        <span class="meta">{{ column.cards|length }} карточек{% if column.hidden_count and current_status != 'hidden' %} · скрыто {{ column.hidden_count }}{% endif %}</span>
+        <span class="meta">
+          {{ column.cards|length }} карточек{% if column.hidden_count and current_status != 'hidden' %} ·
+          <a class="coproplayer-hidden-count" href="/cosplan/coproplayers?status=hidden&q={{ column.key|urlencode }}">скрыто {{ column.hidden_count }}</a>{% endif %}
+        </span>
       </div>
       <form method="post" action="/cosplan/coproplayers/visibility" class="coproplayer-person-visibility-form">
         <input type="hidden" name="coproplayer" value="{{ column.key }}" />
@@ -54,7 +57,7 @@
     {% endif %}
     <ul class="coproplayer-card-list">
       {% for card in column.cards %}
-      <li class="coproplayer-project-row {% if card.is_quick_draft %}quick-draft-row{% endif %}">
+      <li class="coproplayer-project-row {% if card.is_quick_draft %}quick-draft-row{% endif %} {% if card.is_completed %}coproplayer-project-completed{% endif %} {% if current_status == 'hidden' %}coproplayer-project-hidden{% endif %}">
         <a class="coproplayer-project-link" href="/cosplan/{{ card.id }}">
           <strong>{{ card.character_name }}</strong>
           {% if card.fandom %}<span class="coproplayer-project-fandom"> — {{ card.fandom }}</span>{% endif %}
@@ -63,9 +66,19 @@
         </a>
         <form method="post" action="/cosplan/coproplayers/{{ card.id }}/visibility" class="coproplayer-visibility-form">
           <input type="hidden" name="action" value="{{ 'show' if current_status == 'hidden' else 'hide' }}" />
-          <input type="hidden" name="next" value="/cosplan/coproplayers{% if current_status == 'hidden' %}?status=hidden{% endif %}" />
+          <input type="hidden" name="next" value="/cosplan/coproplayers{% if current_status == 'hidden' %}?status=hidden{% if q %}&q={{ q|urlencode }}{% endif %}{% endif %}" />
           <button type="submit" class="coproplayer-visibility-button" aria-label="{{ 'Вернуть карточку' if current_status == 'hidden' else 'Скрыть карточку' }}">
-            {{ 'Вернуть' if current_status == 'hidden' else 'Скрыть' }}
+            {% if current_status == 'hidden' %}
+              Вернуть
+            {% else %}
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3l18 18"></path>
+                <path d="M10.6 10.7a2 2 0 0 0 2.7 2.7"></path>
+                <path d="M9.9 4.2A10.7 10.7 0 0 1 12 4c5.5 0 9 5 9 5a15.7 15.7 0 0 1-2.1 2.6"></path>
+                <path d="M6.6 6.6C4.4 8.1 3 10 3 10s3.5 5 9 5c1 0 1.9-.2 2.7-.4"></path>
+              </svg>
+              <span class="sr-only">Скрыть</span>
+            {% endif %}
           </button>
         </form>
       </li>

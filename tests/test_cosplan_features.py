@@ -90,10 +90,21 @@ class CosplanFeatureTests(unittest.TestCase):
         self.assertIn("/cosplan/coproplayers/visibility", template)
         self.assertIn("coproplayer-pagination", template)
         self.assertIn("<ul class=\"coproplayer-card-list\">", template)
+        self.assertIn("coproplayer-hidden-count", template)
+        self.assertIn("status=hidden&q=", template)
+        self.assertIn("coproplayer-project-completed", template)
+        self.assertIn("coproplayer-project-hidden", template)
         self.assertIn("/visibility", template)
         self.assertNotIn(">+ Карточка</a>", template)
         self.assertNotIn("Перенести к", template)
         self.assertNotIn("/move", template)
+
+    def test_cosplan_list_has_draft_and_photoset_filters(self) -> None:
+        template = Path("app/templates/cosplan_list.html").read_text(encoding="utf-8")
+        self.assertIn("plan_filter=needs_details", template)
+        self.assertIn("Требует заполнения", template)
+        self.assertIn("plan_filter=no_photoset", template)
+        self.assertIn("Без фотосета", template)
 
     def test_owner_cannot_be_added_as_own_coproplayer(self) -> None:
         engine = create_engine("sqlite:///:memory:")

@@ -25118,7 +25118,11 @@ def cosplan_list(
     ).scalars().all()
 
     current_tab = tab if tab in {"current", "completed"} else "current"
-    current_filter = plan_filter if plan_filter in {"all", "project", "personal", "frozen"} else "all"
+    current_filter = (
+        plan_filter
+        if plan_filter in {"all", "project", "personal", "frozen", "needs_details", "no_photoset"}
+        else "all"
+    )
 
     in_progress_rows = db.execute(
         select(InProgressCard).where(InProgressCard.user_id == user.id)
@@ -25141,6 +25145,10 @@ def cosplan_list(
             cards = [card for card in cards if (card.plan_type or "") != "project"]
         elif current_filter == "frozen":
             cards = [card for card in cards if card.id in frozen_card_ids]
+        elif current_filter == "needs_details":
+            cards = [card for card in cards if bool(card.is_quick_draft)]
+        elif current_filter == "no_photoset":
+            cards = [card for card in cards if card.linked_photoset_id is None]
 
     def project_character_names(card: CosplanCard) -> list[str]:
         names: list[str] = []
@@ -25394,6 +25402,17 @@ def cosplan_coproplayers(
         .where(CosplanCard.user_id == user.id)
         .order_by(CosplanCard.is_completed, CosplanCard.updated_at.desc(), CosplanCard.id.desc())
     ).scalars().all()
+    existing_card_ids = {int(card.id) for card in all_cards}
+    valid_hidden_card_ids = hidden_card_ids & existing_card_ids
+    if valid_hidden_card_ids != hidden_card_ids:
+        replace_user_option_values(
+            db,
+            user.id,
+            COPROPLAYER_HIDDEN_CARD_GROUP,
+            [str(card_id) for card_id in sorted(valid_hidden_card_ids)],
+        )
+        db.commit()
+        hidden_card_ids = valid_hidden_card_ids
     alias_to_username, users_by_username, _ = build_user_alias_lookup(db)
     columns: dict[str, dict[str, Any]] = {}
     own_username = normalize_username(user.username).casefold()
