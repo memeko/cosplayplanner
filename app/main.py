@@ -25462,10 +25462,6 @@ def cosplan_coproplayers(
             continue
         visible_columns.append(column)
     visible_columns.sort(key=lambda item: item["label"].casefold())
-    move_targets = [
-        {"key": column["key"], "label": column["label"]}
-        for column in sorted(columns.values(), key=lambda item: item["label"].casefold())
-    ]
     per_page = 8
     total_columns = len(visible_columns)
     page_count = max(1, (total_columns + per_page - 1) // per_page)
@@ -25484,7 +25480,6 @@ def cosplan_coproplayers(
         current_page=current_page,
         page_count=page_count,
         total_columns=total_columns,
-        move_targets=move_targets,
         **get_cosplan_section_totals(db, user.id),
     )
 
@@ -25620,93 +25615,6 @@ async def cosplan_coproplayer_card_visibility(card_id: int, request: Request, db
     replace_user_option_values(db, user.id, COPROPLAYER_HIDDEN_CARD_GROUP, hidden_values)
     db.commit()
     add_flash(request, message, "success")
-    next_url = safe_redirect_target(str(form.get("next", "")), "/cosplan/coproplayers")
-    return redirect(next_url)
-
-
-def move_card_between_coproplayers(
-    db: Session,
-    user: User,
-    card: CosplanCard,
-    *,
-    source: str,
-    target: str,
-) -> None:
-    source_name = normalize_username(source)
-    target_name = normalize_username(target)
-    if not source_name or not target_name or source_name.casefold() == target_name.casefold():
-        raise ValueError("Выберите другого сокосплеера.")
-    alias_to_username, _, _ = build_user_alias_lookup(db)
-    source_canonical = alias_to_username.get(source_name.casefold(), source_name)
-    target_canonical = alias_to_username.get(target_name.casefold(), target_name)
-    if target_canonical.casefold() == normalize_username(user.username).casefold():
-        raise ValueError("Нельзя перенести карточку к себе как к сокосплееру.")
-
-    linked_coproplayers = {
-        alias_to_username.get(normalized.casefold(), normalized).casefold()
-        for value in [*as_list(card.coproplayers_json), *as_list(card.coproplayer_nicks_json)]
-        if (normalized := normalize_username(str(value)))
-    }
-    if source_canonical.casefold() not in linked_coproplayers:
-        raise ValueError("Карточка не связана с выбранным сокосплеером.")
-
-    def without_source(values: list[Any]) -> list[str]:
-        result: list[str] = []
-        for value in values:
-            normalized = normalize_username(str(value))
-            canonical = alias_to_username.get(normalized.casefold(), normalized) if normalized else ""
-            if canonical.casefold() != source_canonical.casefold():
-                result.append(str(value))
-        return result
-
-    card.coproplayers_json = merge_unique(without_source(as_list(card.coproplayers_json)), [target_name])
-    card.coproplayer_nicks_json = merge_unique(
-        without_source(as_list(card.coproplayer_nicks_json)),
-        [target_canonical],
-    )
-    project_rows: list[Any] = []
-    for raw_item in as_list(card.project_characters_json):
-        if not isinstance(raw_item, dict):
-            project_rows.append(raw_item)
-            continue
-        item = dict(raw_item)
-        raw_cosplayer = str(item.get("cosplayer_username") or item.get("cosplayer") or "")
-        normalized = normalize_username(raw_cosplayer)
-        canonical = alias_to_username.get(normalized.casefold(), normalized) if normalized else ""
-        if canonical.casefold() == source_canonical.casefold():
-            item["cosplayer_username"] = target_canonical
-            if "cosplayer" in item:
-                item["cosplayer"] = target_name
-        project_rows.append(item)
-    card.project_characters_json = project_rows
-    remember_options(db, user.id, COPROPLAYER_BOARD_GROUP, [target_canonical])
-
-
-@app.post("/cosplan/coproplayers/cards/{card_id}/move")
-async def cosplan_coproplayer_card_move(card_id: int, request: Request, db: Session = Depends(get_db)):
-    user = current_user(request, db)
-    if not user:
-        return redirect("/login")
-    card = db.execute(
-        select(CosplanCard).where(CosplanCard.id == card_id, CosplanCard.user_id == user.id)
-    ).scalar_one_or_none()
-    if not card:
-        add_flash(request, "Карточка не найдена.", "error")
-        return redirect("/cosplan/coproplayers")
-    form = await request.form()
-    try:
-        move_card_between_coproplayers(
-            db,
-            user,
-            card,
-            source=str(form.get("source", "")),
-            target=str(form.get("target", "")),
-        )
-    except ValueError as exc:
-        add_flash(request, str(exc), "error")
-    else:
-        db.commit()
-        add_flash(request, "Карточка перенесена к другому сокосплееру.", "success")
     next_url = safe_redirect_target(str(form.get("next", "")), "/cosplan/coproplayers")
     return redirect(next_url)
 

@@ -52,16 +52,14 @@
       <button type="submit" class="btn btn-accent btn-small">Добавить</button>
     </form>
     {% endif %}
-    <div class="coproplayer-card-list">
+    <ul class="coproplayer-card-list">
       {% for card in column.cards %}
-      <article class="coproplayer-project-card {% if card.is_quick_draft %}quick-draft-card{% endif %}">
+      <li class="coproplayer-project-row {% if card.is_quick_draft %}quick-draft-row{% endif %}">
         <a class="coproplayer-project-link" href="/cosplan/{{ card.id }}">
           <strong>{{ card.character_name }}</strong>
-          <span>{{ card.fandom or "Фандом не указан" }}</span>
-          <span class="actions-inline wrap">
-            {% if card.is_quick_draft %}<span class="chip chip-quick-draft">Нужно заполнить</span>{% endif %}
-            {% if card.is_completed %}<span class="chip">Завершено</span>{% endif %}
-          </span>
+          {% if card.fandom %}<span class="coproplayer-project-fandom"> — {{ card.fandom }}</span>{% endif %}
+          {% if card.is_quick_draft %}<span class="coproplayer-project-state">требует заполнения</span>{% endif %}
+          {% if card.is_completed %}<span class="coproplayer-project-state">завершено</span>{% endif %}
         </a>
         <form method="post" action="/cosplan/coproplayers/{{ card.id }}/visibility" class="coproplayer-visibility-form">
           <input type="hidden" name="action" value="{{ 'show' if current_status == 'hidden' else 'hide' }}" />
@@ -70,28 +68,13 @@
             {{ 'Вернуть' if current_status == 'hidden' else 'Скрыть' }}
           </button>
         </form>
-        <form method="post" action="/cosplan/coproplayers/cards/{{ card.id }}/move" class="coproplayer-move-form">
-          <input type="hidden" name="source" value="{{ column.key }}" />
-          <input type="hidden" name="next" value="/cosplan/coproplayers?status={{ current_status }}&page={{ current_page }}{% if q %}&q={{ q|urlencode }}{% endif %}" />
-          <label>
-            <span class="sr-only">Перенести карточку {{ card.character_name }}</span>
-            <select name="target" required aria-label="Перенести {{ card.character_name }} к сокосплееру">
-              <option value="">Перенести к…</option>
-              {% for target in move_targets %}
-                {% if target.key|lower != column.key|lower %}<option value="{{ target.key }}">{{ target.label }}</option>{% endif %}
-              {% endfor %}
-            </select>
-          </label>
-          <button type="submit" class="btn btn-small">Перенести</button>
-        </form>
-      </article>
+      </li>
       {% else %}
-      <div class="coproplayer-empty">
+      <li class="coproplayer-empty">
         <strong>Планов пока нет</strong>
-        <span>Колонка сохранена для будущих идей.</span>
-      </div>
+      </li>
       {% endfor %}
-    </div>
+    </ul>
   </section>
   {% endfor %}
 </div>

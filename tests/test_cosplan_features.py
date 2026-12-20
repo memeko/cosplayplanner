@@ -10,7 +10,6 @@ from app.database import Base
 from app.main import (
     build_card_date_conflicts,
     create_quick_coproplayer_card,
-    move_card_between_coproplayers,
     normalize_city_label,
 )
 from app.models import CosplanCard, User
@@ -89,53 +88,12 @@ class CosplanFeatureTests(unittest.TestCase):
         self.assertIn("Скрытые карточки", template)
         self.assertIn("Скрытые сокосплееры", template)
         self.assertIn("/cosplan/coproplayers/visibility", template)
-        self.assertIn("/cosplan/coproplayers/cards/", template)
         self.assertIn("coproplayer-pagination", template)
+        self.assertIn("<ul class=\"coproplayer-card-list\">", template)
         self.assertIn("/visibility", template)
         self.assertNotIn(">+ Карточка</a>", template)
-
-    def test_card_can_move_between_coproplayers_and_not_to_owner(self) -> None:
-        engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(engine)
-        session = sessionmaker(bind=engine)()
-        try:
-            user = User(username="owner", email="owner@example.test", password_hash="unused")
-            session.add(user)
-            session.commit()
-            session.refresh(user)
-            card = create_quick_coproplayer_card(session, user, title="Годжо", coproplayer="megumi")
-
-            move_card_between_coproplayers(
-                session,
-                user,
-                card,
-                source="megumi",
-                target="nobara",
-            )
-            session.commit()
-            self.assertEqual(card.coproplayer_nicks_json, ["nobara"])
-            self.assertEqual(card.coproplayers_json, ["nobara"])
-
-            with self.assertRaisesRegex(ValueError, "не связана"):
-                move_card_between_coproplayers(
-                    session,
-                    user,
-                    card,
-                    source="megumi",
-                    target="maki",
-                )
-
-            with self.assertRaisesRegex(ValueError, "к себе"):
-                move_card_between_coproplayers(
-                    session,
-                    user,
-                    card,
-                    source="nobara",
-                    target="owner",
-                )
-        finally:
-            session.close()
-            engine.dispose()
+        self.assertNotIn("Перенести к", template)
+        self.assertNotIn("/move", template)
 
     def test_owner_cannot_be_added_as_own_coproplayer(self) -> None:
         engine = create_engine("sqlite:///:memory:")
