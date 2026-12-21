@@ -990,6 +990,19 @@ class ContentChannelPost(Base):
     )
 
 
+class ConnectorPendingCrosspost(Base):
+    __tablename__ = "connector_pending_crossposts"
+
+    id = Column(Integer, primary_key=True)
+    source_key = Column(String(180), nullable=False, unique=True, index=True)
+    source_chat_id = Column(String(64), nullable=False, index=True)
+    source_message_id = Column(String(64), nullable=False)
+    payload_json = Column(JSON, nullable=False, default=dict)
+    due_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class Festival(Base):
     __tablename__ = "festivals"
 

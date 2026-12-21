@@ -93,6 +93,7 @@ from .models import (
     ContentTgstatSnapshot,
     ContentPlanPost,
     ContentChannelPost,
+    ConnectorPendingCrosspost,
     Cosplay2ApplicationState,
     CosplanCard,
     EventManagementEvent,
@@ -941,6 +942,10 @@ COSPLAY_CONNECTOR_LOOP_SLEEP_SECONDS = max(
     1,
     min(30, int(os.getenv("COSPLAY_CONNECTOR_LOOP_SLEEP", "2"))),
 )
+COSPLAY_CONNECTOR_CROSSPOST_DELAY_SECONDS = max(
+    300,
+    min(3600, int(os.getenv("COSPLAY_CONNECTOR_CROSSPOST_DELAY", "300"))),
+)
 TELEGRAM_DISPATCH_LIMIT = max(10, min(200, int(os.getenv("TELEGRAM_DISPATCH_LIMIT", "80"))))
 TELEGRAM_NOTIFICATIONS_BOT_USERNAME = (
     os.getenv("TELEGRAM_BOT_USERNAME", "cosplay_planner_bot") or "cosplay_planner_bot"
@@ -1087,6 +1092,9 @@ cosplay_connector_auth_lock = threading.Lock()
 cosplay_connector_auth_state: dict[str, dict[str, str]] = {}
 cosplay_connector_media_lock = threading.Lock()
 cosplay_connector_media_groups: dict[str, dict[str, Any]] = {}
+cosplay_connector_pull_lock = threading.Lock()
+cosplay_connector_pull_cache: dict[int, dict[str, Any]] = {}
+cosplay_connector_imported_message_ids: dict[str, float] = {}
 content_telegram_worker_lock = threading.Lock()
 content_telegram_worker_thread: threading.Thread | None = None
 # Do not start a potentially long wall backfill during application startup.
@@ -11173,6 +11181,7 @@ def cosplay_connector_help_text() -> str:
         "/vk_connect — выбрать подключённое в Planner сообщество VK\n"
         "/stop_tag — настроить теги, запрещающие авторепост\n"
         "/publish — опубликовать текст, фото, альбом или видео через бота\n"
+        "/pull_vk — выбрать одну из пяти последних записей VK и импортировать в Telegram\n"
         "/enable и /disable — включить или остановить перенос\n"
         "/status — проверить настройку\n"
         "/logout — удалить настройки Connector\n\n"
@@ -11304,6 +11313,221 @@ def cosplay_connector_require_premium(chat_id: str, telegram_user_id: str) -> Us
             return None
         db.expunge(user)
         return user
+
+
+def cosplay_connector_post_preview(post: dict[str, Any], *, word_limit: int = 9) -> str:
+    text_value = " ".join(str(post.get("text") or "").split())
+    words = text_value.split()
+    if words:
+        preview = " ".join(words[:max(1, word_limit)])
+        return preview + ("…" if len(words) > word_limit else "")
+    attachments = post.get("attachments") if isinstance(post.get("attachments"), list) else []
+    media_count = sum(1 for item in attachments if isinstance(item, dict))
+    return f"Пост без текста · медиа: {media_count}" if media_count else "Пост без текста"
+
+
+def cosplay_connector_fetch_latest_vk_posts(db: Session, user_id: int) -> tuple[list[dict[str, Any]], str]:
+    group = cosplay_connector_selected_vk_group(db, user_id)
+    owner_id = str(group.get("owner_id") or "").strip()
+    if not owner_id:
+        raise RuntimeError("Сначала выберите сообщество командой /vk_connect.")
+    read_token = str(
+        get_secret_user_option_value(db, user_id, CONTENT_VK_READ_TOKEN_GROUP)
+        or CONTENT_VK_SERVICE_TOKEN
+        or group.get("api_token")
+        or ""
+    ).strip()
+    if not read_token:
+        raise RuntimeError("Для чтения стены VK не найден подходящий токен.")
+    payload = vk_content_api_call(
+        read_token,
+        "wall.get",
+        {"owner_id": owner_id, "filter": "owner", "count": 5, "offset": 0},
+    )
+    items = payload.get("items") if isinstance(payload, dict) else []
+    posts = [item for item in items if isinstance(item, dict) and item.get("id")][:5]
+    return posts, read_token
+
+
+def cosplay_connector_show_vk_posts(chat_id: str, telegram_user_id: str) -> None:
+    user = cosplay_connector_require_premium(chat_id, telegram_user_id)
+    if not user:
+        return
+    with SessionLocal() as db:
+        channel = cosplay_connector_channel_payload(db, int(user.id))
+        if not channel.get("chat_id"):
+            cosplay_connector_send(chat_id, "Сначала подключите Telegram-канал командой /channel.")
+            return
+        try:
+            posts, read_token = cosplay_connector_fetch_latest_vk_posts(db, int(user.id))
+        except RuntimeError as exc:
+            cosplay_connector_send(chat_id, f"Не удалось загрузить стену VK: {exc}")
+            return
+    if not posts:
+        cosplay_connector_send(chat_id, "На стене выбранного сообщества VK публикации не найдены.")
+        return
+    with cosplay_connector_pull_lock:
+        cosplay_connector_pull_cache[int(user.id)] = {
+            "created_at": time.monotonic(),
+            "posts": posts,
+            "read_token": read_token,
+        }
+    lines = ["Выберите запись VK для импорта в Telegram:"]
+    buttons: list[list[dict[str, str]]] = []
+    for index, post in enumerate(posts, start=1):
+        preview = cosplay_connector_post_preview(post)
+        lines.append(f"{index}. {preview}")
+        buttons.append([{"text": f"{index}. {preview[:42]}", "callback_data": f"connector:pull:{index - 1}"}])
+    buttons.append([{"text": "Отмена", "callback_data": "connector:pull:cancel"}])
+    cosplay_connector_send(
+        chat_id,
+        "\n\n".join(lines),
+        reply_markup={"inline_keyboard": buttons},
+    )
+
+
+def cosplay_connector_largest_photo_url(photo: dict[str, Any]) -> str:
+    sizes = photo.get("sizes") if isinstance(photo.get("sizes"), list) else []
+    candidates = [item for item in sizes if isinstance(item, dict) and str(item.get("url") or "").strip()]
+    if candidates:
+        best = max(candidates, key=lambda item: int(item.get("width") or 0) * int(item.get("height") or 0))
+        return str(best.get("url") or "").strip()
+    return str(photo.get("photo_2560") or photo.get("photo_1280") or photo.get("photo_807") or "").strip()
+
+
+def cosplay_connector_vk_video_media(token: str, video: dict[str, Any]) -> tuple[str, str]:
+    owner_id = str(video.get("owner_id") or "").strip()
+    video_id = str(video.get("id") or "").strip()
+    access_key = str(video.get("access_key") or "").strip()
+    if not owner_id or not video_id:
+        return "", ""
+    video_ref = f"{owner_id}_{video_id}" + (f"_{access_key}" if access_key else "")
+    payload: Any = {}
+    try:
+        payload = vk_content_api_call(token, "video.get", {"videos": video_ref, "count": 1})
+    except RuntimeError:
+        pass
+    items = payload.get("items") if isinstance(payload, dict) else []
+    full_video = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else video
+    files = full_video.get("files") if isinstance(full_video.get("files"), dict) else {}
+    direct_urls = [
+        (int(match.group(1)), str(value).strip())
+        for key, value in files.items()
+        if (match := re.fullmatch(r"mp4_(\d+)", str(key))) and str(value or "").strip()
+    ]
+    direct_url = max(direct_urls, default=(0, ""))[1]
+    page_url = f"https://vk.ru/video{owner_id}_{video_id}"
+    return direct_url, page_url
+
+
+def cosplay_connector_vk_post_media(
+    post: dict[str, Any],
+    token: str,
+) -> tuple[list[dict[str, str]], list[str]]:
+    media: list[dict[str, str]] = []
+    fallback_links: list[str] = []
+    attachments = post.get("attachments") if isinstance(post.get("attachments"), list) else []
+    for attachment in attachments:
+        if not isinstance(attachment, dict) or len(media) >= 10:
+            continue
+        attachment_type = str(attachment.get("type") or "").strip()
+        if attachment_type == "photo" and isinstance(attachment.get("photo"), dict):
+            photo_url = cosplay_connector_largest_photo_url(attachment["photo"])
+            if photo_url:
+                media.append({"type": "photo", "media": photo_url})
+        elif attachment_type == "video" and isinstance(attachment.get("video"), dict):
+            direct_url, page_url = cosplay_connector_vk_video_media(token, attachment["video"])
+            if direct_url:
+                media.append({"type": "video", "media": direct_url})
+            elif page_url:
+                fallback_links.append(page_url)
+        elif attachment_type == "doc" and isinstance(attachment.get("doc"), dict):
+            doc_url = str(attachment["doc"].get("url") or "").strip()
+            if doc_url:
+                fallback_links.append(doc_url)
+        elif attachment_type == "link" and isinstance(attachment.get("link"), dict):
+            link_url = str(attachment["link"].get("url") or "").strip()
+            if link_url:
+                fallback_links.append(link_url)
+    return media, fallback_links
+
+
+def cosplay_connector_remember_imported_messages(chat_id: str, results: Any) -> None:
+    rows = results if isinstance(results, list) else [results]
+    now_value = time.monotonic()
+    with cosplay_connector_pull_lock:
+        for key, saved_at in list(cosplay_connector_imported_message_ids.items()):
+            if now_value - saved_at > 3600:
+                cosplay_connector_imported_message_ids.pop(key, None)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            message_id = str(row.get("message_id") or "").strip()
+            if message_id:
+                cosplay_connector_imported_message_ids[f"{chat_id}:{message_id}"] = now_value
+
+
+def cosplay_connector_text_chunks(text_value: str, *, limit: int = 4096) -> list[str]:
+    remaining = str(text_value or "").strip()
+    chunks: list[str] = []
+    while remaining:
+        if len(remaining) <= limit:
+            chunks.append(remaining)
+            break
+        split_at = remaining.rfind("\n", 0, limit + 1)
+        if split_at < limit // 2:
+            split_at = remaining.rfind(" ", 0, limit + 1)
+        if split_at <= 0:
+            split_at = limit
+        chunks.append(remaining[:split_at].rstrip())
+        remaining = remaining[split_at:].lstrip()
+    return chunks
+
+
+def cosplay_connector_import_vk_post(user_id: int, post: dict[str, Any], token: str, notify_chat_id: str) -> None:
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user or not user_has_premium_status(db, user):
+            cosplay_connector_send(notify_chat_id, "Импорт отменён: Premium не активен.")
+            return
+        channel = cosplay_connector_channel_payload(db, user_id)
+    target_chat_id = str(channel.get("chat_id") or "").strip()
+    if not target_chat_id:
+        cosplay_connector_send(notify_chat_id, "Telegram-канал не подключён.")
+        return
+    media, fallback_links = cosplay_connector_vk_post_media(post, token)
+    text_value = str(post.get("text") or "").strip()
+    if fallback_links:
+        text_value = (text_value + "\n\n" + "\n".join(fallback_links)).strip()
+    try:
+        if media:
+            if text_value and len(text_value) <= 1024:
+                media[0]["caption"] = text_value
+            payload = cosplay_connector_request(
+                "sendMediaGroup",
+                json_payload={"chat_id": target_chat_id, "media": media},
+            )
+            cosplay_connector_remember_imported_messages(target_chat_id, payload.get("result"))
+            if text_value and len(text_value) > 1024:
+                for text_chunk in cosplay_connector_text_chunks(text_value):
+                    text_payload = cosplay_connector_request(
+                        "sendMessage",
+                        json_payload={"chat_id": target_chat_id, "text": text_chunk},
+                    )
+                    cosplay_connector_remember_imported_messages(target_chat_id, text_payload.get("result"))
+        else:
+            if not text_value:
+                raise RuntimeError("В выбранной записи нет поддерживаемого текста или медиа.")
+            for text_chunk in cosplay_connector_text_chunks(text_value):
+                payload = cosplay_connector_request(
+                    "sendMessage",
+                    json_payload={"chat_id": target_chat_id, "text": text_chunk},
+                )
+                cosplay_connector_remember_imported_messages(target_chat_id, payload.get("result"))
+    except RuntimeError as exc:
+        cosplay_connector_send(notify_chat_id, f"Не удалось импортировать запись: {exc}")
+        return
+    cosplay_connector_send(notify_chat_id, "Запись VK импортирована в Telegram-канал.")
 
 
 def cosplay_connector_status_text(db: Session, user: User) -> str:
@@ -11579,6 +11803,8 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                 chat_id,
                 "Отправьте одним сообщением текст, фотографию с подписью, альбом или видео. Следующее сообщение будет опубликовано в VK.",
             )
+    elif lowered == "/pull_vk":
+        cosplay_connector_show_vk_posts(chat_id, telegram_user_id)
     elif lowered == "/cancel":
         cosplay_connector_set_state(chat_id)
         cosplay_connector_send(chat_id, "Текущее действие отменено.")
@@ -11619,16 +11845,157 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
         cosplay_connector_send(chat_id, "Команда не распознана. Используйте /help.")
 
 
+def cosplay_connector_crosspost_source_key(channel_post: dict[str, Any]) -> str:
+    chat = channel_post.get("chat") if isinstance(channel_post.get("chat"), dict) else {}
+    chat_id = str(chat.get("id") or "").strip()
+    media_group_id = str(channel_post.get("media_group_id") or "").strip()
+    message_id = str(channel_post.get("message_id") or "").strip()
+    suffix = f"album:{media_group_id}" if media_group_id else f"message:{message_id}"
+    return f"{chat_id}:{suffix}" if chat_id and (media_group_id or message_id) else ""
+
+
+def cosplay_connector_schedule_crosspost(channel_post: dict[str, Any]) -> bool:
+    source_key = cosplay_connector_crosspost_source_key(channel_post)
+    chat = channel_post.get("chat") if isinstance(channel_post.get("chat"), dict) else {}
+    chat_id = str(chat.get("id") or "").strip()
+    message_id = str(channel_post.get("message_id") or "").strip()
+    if not source_key or not chat_id or not message_id:
+        return False
+    due_at = datetime.utcnow() + timedelta(seconds=COSPLAY_CONNECTOR_CROSSPOST_DELAY_SECONDS)
+    with SessionLocal() as db:
+        pending = db.execute(
+            select(ConnectorPendingCrosspost).where(ConnectorPendingCrosspost.source_key == source_key)
+        ).scalar_one_or_none()
+        if pending:
+            existing_payload = dict(pending.payload_json or {}) if isinstance(pending.payload_json, dict) else {}
+            existing_items = existing_payload.get("_connector_media_items")
+            if isinstance(existing_items, list) and not isinstance(channel_post.get("_connector_media_items"), list):
+                updated_items: list[dict[str, Any]] = []
+                replaced = False
+                for item in existing_items:
+                    if not isinstance(item, dict):
+                        continue
+                    if str(item.get("message_id") or "") == message_id:
+                        updated_items.append(channel_post)
+                        replaced = True
+                    else:
+                        updated_items.append(item)
+                if not replaced:
+                    updated_items.append(channel_post)
+                merged_payload = dict(existing_payload)
+                merged_payload["_connector_media_items"] = updated_items
+                merged_payload["text"] = next(
+                    (str(item.get("text") or "").strip() for item in updated_items if item.get("text")),
+                    "",
+                )
+                merged_payload["caption"] = next(
+                    (str(item.get("caption") or "").strip() for item in updated_items if item.get("caption")),
+                    "",
+                )
+                pending.payload_json = merged_payload
+            else:
+                pending.payload_json = channel_post
+            pending.source_message_id = message_id
+            pending.due_at = due_at
+        else:
+            db.add(
+                ConnectorPendingCrosspost(
+                    source_key=source_key,
+                    source_chat_id=chat_id,
+                    source_message_id=message_id,
+                    payload_json=channel_post,
+                    due_at=due_at,
+                )
+            )
+        db.commit()
+    return True
+
+
+def cosplay_connector_publish_due_crossposts() -> int:
+    now_value = datetime.utcnow()
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(ConnectorPendingCrosspost)
+            .where(ConnectorPendingCrosspost.due_at <= now_value)
+            .order_by(ConnectorPendingCrosspost.due_at.asc(), ConnectorPendingCrosspost.id.asc())
+            .limit(20)
+        ).scalars().all()
+        due_rows = [
+            (int(row.id), dict(row.payload_json or {}))
+            for row in rows
+            if isinstance(row.payload_json, dict)
+        ]
+    published = 0
+    for row_id, payload in due_rows:
+        cosplay_connector_relay_channel_post(payload)
+        with SessionLocal() as db:
+            row = db.get(ConnectorPendingCrosspost, row_id)
+            if row:
+                db.delete(row)
+                db.commit()
+        published += 1
+    return published
+
+
 def cosplay_connector_handle_update(update: dict[str, Any]) -> None:
+    callback = update.get("callback_query")
+    if isinstance(callback, dict):
+        callback_id = str(callback.get("id") or "").strip()
+        sender = callback.get("from") if isinstance(callback.get("from"), dict) else {}
+        message = callback.get("message") if isinstance(callback.get("message"), dict) else {}
+        chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+        chat_id = str(chat.get("id") or sender.get("id") or "").strip()
+        telegram_user_id = str(sender.get("id") or chat_id).strip()
+        data = str(callback.get("data") or "").strip()
+        if callback_id:
+            try:
+                cosplay_connector_request("answerCallbackQuery", json_payload={"callback_query_id": callback_id})
+            except RuntimeError:
+                pass
+        if data == "connector:pull:cancel":
+            cosplay_connector_send(chat_id, "Импорт отменён.")
+            return
+        match = re.fullmatch(r"connector:pull:(\d+)", data)
+        if match and chat_id:
+            user = cosplay_connector_require_premium(chat_id, telegram_user_id)
+            if not user:
+                return
+            with cosplay_connector_pull_lock:
+                cached = dict(cosplay_connector_pull_cache.get(int(user.id)) or {})
+            if not cached or time.monotonic() - float(cached.get("created_at") or 0) > 600:
+                cosplay_connector_send(chat_id, "Список устарел. Повторите /pull_vk.")
+                return
+            posts = cached.get("posts") if isinstance(cached.get("posts"), list) else []
+            selected_index = int(match.group(1))
+            if selected_index < 0 or selected_index >= len(posts):
+                cosplay_connector_send(chat_id, "Выбранная запись больше недоступна. Повторите /pull_vk.")
+                return
+            with cosplay_connector_pull_lock:
+                cosplay_connector_pull_cache.pop(int(user.id), None)
+            cosplay_connector_import_vk_post(
+                int(user.id),
+                posts[selected_index],
+                str(cached.get("read_token") or ""),
+                chat_id,
+            )
+            return
+
     message = update.get("message")
     if isinstance(message, dict):
         chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
         if str(chat.get("type") or "") == "private":
             cosplay_connector_handle_private_message(message)
     channel_post = update.get("channel_post")
+    if not isinstance(channel_post, dict):
+        channel_post = update.get("edited_channel_post")
     if isinstance(channel_post, dict):
         media_group_id = str(channel_post.get("media_group_id") or "").strip()
         chat = channel_post.get("chat") if isinstance(channel_post.get("chat"), dict) else {}
+        imported_key = f"{chat.get('id')}:{channel_post.get('message_id')}"
+        with cosplay_connector_pull_lock:
+            if imported_key in cosplay_connector_imported_message_ids:
+                cosplay_connector_imported_message_ids.pop(imported_key, None)
+                return
         if media_group_id and chat.get("id") is not None:
             key = f"{chat.get('id')}:{media_group_id}"
             with cosplay_connector_media_lock:
@@ -11638,7 +12005,7 @@ def cosplay_connector_handle_update(update: dict[str, Any]) -> None:
                 )
                 pending["posts"].append(channel_post)
         else:
-            cosplay_connector_relay_channel_post(channel_post)
+            cosplay_connector_schedule_crosspost(channel_post)
 
 
 def cosplay_connector_flush_media_groups(*, max_age_seconds: float = 3.0) -> None:
@@ -11667,7 +12034,7 @@ def cosplay_connector_flush_media_groups(*, max_age_seconds: float = 3.0) -> Non
                 notification_chat_id=notification_chat_id,
             )
         else:
-            cosplay_connector_relay_channel_post(channel_post)
+            cosplay_connector_schedule_crosspost(channel_post)
 
 
 def cosplay_connector_download_file(file_id: str) -> tuple[str, bytes, str]:
@@ -11886,7 +12253,7 @@ def cosplay_connector_loop() -> None:
                     "offset": offset,
                     "limit": 100,
                     "timeout": 20,
-                    "allowed_updates": ["message", "channel_post", "edited_channel_post"],
+                    "allowed_updates": ["message", "callback_query", "channel_post", "edited_channel_post"],
                 },
             )
             updates = payload.get("result") if isinstance(payload.get("result"), list) else []
@@ -11896,6 +12263,7 @@ def cosplay_connector_loop() -> None:
                 offset = max(offset, int(update.get("update_id") or 0) + 1)
                 cosplay_connector_handle_update(update)
             cosplay_connector_flush_media_groups()
+            cosplay_connector_publish_due_crossposts()
         except Exception:
             pass
         time.sleep(COSPLAY_CONNECTOR_LOOP_SLEEP_SECONDS)
@@ -11918,6 +12286,7 @@ def start_cosplay_connector_worker() -> None:
                         {"command": "vk_connect", "description": "Выбрать подключённое сообщество VK"},
                         {"command": "stop_tag", "description": "Настроить стоп-теги"},
                         {"command": "publish", "description": "Опубликовать материал в VK"},
+                        {"command": "pull_vk", "description": "Импортировать одну из 5 записей VK"},
                         {"command": "enable", "description": "Включить перенос"},
                         {"command": "disable", "description": "Остановить перенос"},
                         {"command": "status", "description": "Проверить настройки"},

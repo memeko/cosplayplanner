@@ -54,6 +54,45 @@ class CosplayConnectorTests(unittest.TestCase):
         tags = main.normalize_cosplay_connector_stop_tags(" ".join(f"tag{index}" for index in range(30)))
         self.assertEqual(len(tags), 20)
 
+    def test_vk_pull_preview_uses_first_words(self) -> None:
+        post = {"text": "Раз два три четыре пять шесть семь восемь девять десять"}
+        self.assertEqual(
+            main.cosplay_connector_post_preview(post),
+            "Раз два три четыре пять шесть семь восемь девять…",
+        )
+        self.assertEqual(
+            main.cosplay_connector_post_preview({"attachments": [{"type": "photo"}]}),
+            "Пост без текста · медиа: 1",
+        )
+
+    def test_vk_pull_selects_largest_photo(self) -> None:
+        photo = {
+            "sizes": [
+                {"width": 100, "height": 100, "url": "small"},
+                {"width": 1920, "height": 1080, "url": "large"},
+            ]
+        }
+        self.assertEqual(main.cosplay_connector_largest_photo_url(photo), "large")
+
+    def test_vk_pull_builds_photo_media_and_fallback_links(self) -> None:
+        post = {
+            "attachments": [
+                {"type": "photo", "photo": {"sizes": [{"width": 10, "height": 10, "url": "photo-url"}]}},
+                {"type": "video", "video": {"owner_id": -1, "id": 2}},
+                {"type": "link", "link": {"url": "https://example.test"}},
+            ]
+        }
+        with patch.object(main, "cosplay_connector_vk_video_media", return_value=("", "https://vk.ru/video-1_2")):
+            media, links = main.cosplay_connector_vk_post_media(post, "token")
+        self.assertEqual(media, [{"type": "photo", "media": "photo-url"}])
+        self.assertEqual(links, ["https://vk.ru/video-1_2", "https://example.test"])
+
+    def test_vk_pull_splits_long_telegram_text(self) -> None:
+        chunks = main.cosplay_connector_text_chunks("слово " * 1500)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(chunk) <= 4096 for chunk in chunks))
+        self.assertEqual(" ".join(chunks).split(), ("слово " * 1500).split())
+
     def test_album_attachments_are_limited_and_keep_media_order(self) -> None:
         posts = [
             {"photo": [{"file_id": f"small-{index}", "width": 10, "height": 10},
@@ -94,12 +133,23 @@ class CosplayConnectorTests(unittest.TestCase):
         }
         main.cosplay_connector_handle_update(update_one)
         main.cosplay_connector_handle_update(update_two)
-        with patch.object(main, "cosplay_connector_relay_channel_post") as relay:
+        with patch.object(main, "cosplay_connector_schedule_crosspost") as schedule:
             main.cosplay_connector_flush_media_groups(max_age_seconds=0)
-        relay.assert_called_once()
-        merged = relay.call_args.args[0]
+        schedule.assert_called_once()
+        merged = schedule.call_args.args[0]
         self.assertEqual(merged["caption"], "Подпись")
         self.assertEqual(len(merged["_connector_media_items"]), 2)
+
+    def test_crosspost_queue_key_groups_album_items(self) -> None:
+        first = {"chat": {"id": -1001}, "message_id": 10, "media_group_id": "album-1"}
+        second = {"chat": {"id": -1001}, "message_id": 11, "media_group_id": "album-1"}
+        self.assertEqual(
+            main.cosplay_connector_crosspost_source_key(first),
+            main.cosplay_connector_crosspost_source_key(second),
+        )
+
+    def test_crosspost_delay_is_at_least_five_minutes(self) -> None:
+        self.assertGreaterEqual(main.COSPLAY_CONNECTOR_CROSSPOST_DELAY_SECONDS, 300)
 
     def test_direct_album_is_flushed_to_selected_user(self) -> None:
         with main.cosplay_connector_media_lock:
