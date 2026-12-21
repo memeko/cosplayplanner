@@ -14,18 +14,32 @@ class CosplayConnectorTests(unittest.TestCase):
         with main.cosplay_connector_media_lock:
             main.cosplay_connector_media_groups.clear()
 
-    def test_token_instructions_require_user_token_and_never_password(self) -> None:
-        text = main.cosplay_connector_vk_token_instructions()
-        self.assertIn("пользовательский OAuth-токен", text)
-        self.assertIn("wall, photos, video, groups и offline", text)
-        self.assertIn("Не присылайте пароль VK", text)
-        self.assertIn("сохранит зашифрованно", text)
+    def test_vk_connect_instructions_reuse_planner_settings(self) -> None:
+        text = main.cosplay_connector_vk_connect_instructions()
+        self.assertIn("уже подключены в контент-плане", text)
+        self.assertIn("app54760695", text)
+        self.assertIn("Отправлять токен в Telegram больше не нужно", text)
+        self.assertIn("повторите /vk_connect", text)
 
-    def test_vk_permission_mask_reports_missing_scopes(self) -> None:
-        full_mask = sum(main.CONNECTOR_VK_REQUIRED_PERMISSION_BITS.values())
-        self.assertEqual(main.cosplay_connector_missing_vk_permissions(full_mask), [])
-        without_video = full_mask ^ main.CONNECTOR_VK_REQUIRED_PERMISSION_BITS["video"]
-        self.assertEqual(main.cosplay_connector_missing_vk_permissions(without_video), ["video"])
+    def test_connector_reuses_working_group_from_cospi_settings(self) -> None:
+        groups = [
+            {"group_id": "10", "owner_id": "-10", "title": "Без токена", "api_token": ""},
+            {"group_id": "20", "owner_id": "-20", "title": "Рабочая группа", "api_token": "secret"},
+        ]
+        with (
+            patch.object(main, "get_secret_user_option_value", return_value=""),
+            patch.object(main, "get_content_vk_groups", return_value=groups),
+        ):
+            available = main.cosplay_connector_available_vk_groups(object(), 42)
+        self.assertEqual([item["group_id"] for item in available], ["20"])
+
+        selected_json = '{"group_id":"20","title":"Рабочая группа"}'
+        with (
+            patch.object(main, "get_user_option_value", return_value=selected_json),
+            patch.object(main, "cosplay_connector_available_vk_groups", return_value=available),
+        ):
+            selected = main.cosplay_connector_selected_vk_group(object(), 42)
+        self.assertEqual(selected["api_token"], "secret")
 
     def test_stop_tags_are_normalized_and_matched_exactly(self) -> None:
         tags = main.normalize_cosplay_connector_stop_tags("novk, #Личное  novk invalid/tag")

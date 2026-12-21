@@ -653,13 +653,6 @@ CONNECTOR_VK_TOKEN_GROUP = "connector_vk_user_token"
 CONNECTOR_VK_GROUP_GROUP = "connector_vk_group"
 CONNECTOR_ENABLED_GROUP = "connector_enabled"
 CONNECTOR_STOP_TAGS_GROUP = "connector_stop_tags"
-CONNECTOR_VK_REQUIRED_PERMISSION_BITS = {
-    "photos": 4,
-    "video": 16,
-    "offline": 65536,
-    "groups": 262144,
-    "wall": 8192,
-}
 CONTENT_VK_SERVICE_TOKEN = str(os.getenv("VK_SERVICE_TOKEN", "")).strip()
 CONTENT_VK_WALL_POST_LIMIT = max(5, min(100, int(os.getenv("CONTENT_VK_WALL_POST_LIMIT", "100"))))
 CONTENT_VK_WALL_SYNC_MAX_PAGES = max(1, min(100, int(os.getenv("CONTENT_VK_WALL_SYNC_MAX_PAGES", "20"))))
@@ -11137,15 +11130,23 @@ def cosplay_connector_request(
     )
 
 
-def cosplay_connector_send(chat_id: str, text_value: str) -> None:
+def cosplay_connector_send(
+    chat_id: str,
+    text_value: str,
+    *,
+    reply_markup: dict[str, Any] | None = None,
+) -> None:
     try:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text_value,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         cosplay_connector_request(
             "sendMessage",
-            json_payload={
-                "chat_id": chat_id,
-                "text": text_value,
-                "disable_web_page_preview": True,
-            },
+            json_payload=payload,
         )
     except RuntimeError:
         pass
@@ -11169,8 +11170,7 @@ def cosplay_connector_help_text() -> str:
         "Доступные команды:\n"
         "/login — привязать Premium-аккаунт Cosplay Planner\n"
         "/channel — подключить Telegram-канал\n"
-        "/vk_token — сохранить пользовательский токен VK\n"
-        "/vk_group — выбрать сообщество VK\n"
+        "/vk_connect — выбрать подключённое в Planner сообщество VK\n"
         "/stop_tag — настроить теги, запрещающие авторепост\n"
         "/publish — опубликовать текст, фото, альбом или видео через бота\n"
         "/enable и /disable — включить или остановить перенос\n"
@@ -11180,25 +11180,13 @@ def cosplay_connector_help_text() -> str:
     )
 
 
-def cosplay_connector_vk_token_instructions() -> str:
+def cosplay_connector_vk_connect_instructions() -> str:
     return (
-        "Как предоставить токен VK:\n\n"
-        "1. Войдите в VK под аккаунтом, который является администратором или редактором нужного сообщества.\n"
-        "2. Получите пользовательский OAuth-токен: откройте кабинет приложения Cosplay Planner в VK ID и разрешите доступ к группам, стене, фото и видео. "
-        "В окне OAuth должны быть запрошены права wall, photos, video, groups и offline.\n"
-        "3. После подтверждения скопируйте значение access_token из результата OAuth целиком, без кавычек и без части «access_token=».\n"
-        "4. Не присылайте пароль VK и не используйте ключ сообщества: для загрузки фото и видео нужен именно пользовательский токен.\n"
-        "5. Отправьте токен следующим сообщением. Connector проверит тип и права, сохранит зашифрованно и сразу удалит сообщение из чата.\n\n"
-        "Токен можно в любой момент отозвать в настройках безопасности VK. После отзыва публикации прекратятся."
+        "Connector использует те же VK-сообщества и рабочие токены, которые уже подключены в контент-плане "
+        "VK Mini App «Коспи» (app54760695). Отправлять токен в Telegram больше не нужно.\n\n"
+        "Если список пуст, откройте «Коспи», перейдите в настройки соцсетей контент-плана и подключите VK "
+        "так же, как для обычной публикации с картинками. Затем вернитесь и повторите /vk_connect."
     )
-
-
-def cosplay_connector_missing_vk_permissions(mask: int) -> list[str]:
-    return [
-        name
-        for name, bit in CONNECTOR_VK_REQUIRED_PERMISSION_BITS.items()
-        if int(mask) & int(bit) != int(bit)
-    ]
 
 
 def cosplay_connector_set_state(chat_id: str, step: str = "", **values: str) -> None:
@@ -11276,6 +11264,32 @@ def cosplay_connector_matching_stop_tag(text_value: str | None, stop_tags: list[
     return next((tag for tag in stop_tags if tag.casefold() in post_tags), "")
 
 
+def cosplay_connector_available_vk_groups(db: Session, user_id: int) -> list[dict[str, str]]:
+    legacy_token = get_secret_user_option_value(db, user_id, CONTENT_VK_TOKEN_GROUP)
+    return [
+        group
+        for group in get_content_vk_groups(db, user_id, legacy_token)
+        if str(group.get("group_id") or "").strip() and str(group.get("api_token") or "").strip()
+    ]
+
+
+def cosplay_connector_selected_vk_group(db: Session, user_id: int) -> dict[str, str]:
+    group_value = get_user_option_value(db, user_id, CONNECTOR_VK_GROUP_GROUP)
+    try:
+        selected = json.loads(group_value) if group_value else {}
+    except (TypeError, ValueError):
+        selected = {}
+    selected_group_id = str(selected.get("group_id") or "").strip() if isinstance(selected, dict) else ""
+    for group in cosplay_connector_available_vk_groups(db, user_id):
+        if str(group.get("group_id") or "").strip() == selected_group_id:
+            return group
+    # Backward compatibility for Connector settings saved before shared VK connections.
+    legacy_connector_token = get_secret_user_option_value(db, user_id, CONNECTOR_VK_TOKEN_GROUP)
+    if selected_group_id and legacy_connector_token and isinstance(selected, dict):
+        return {**selected, "api_token": legacy_connector_token}
+    return {}
+
+
 def cosplay_connector_require_premium(chat_id: str, telegram_user_id: str) -> User | None:
     with SessionLocal() as db:
         user = cosplay_connector_user(db, telegram_user_id)
@@ -11294,15 +11308,11 @@ def cosplay_connector_require_premium(chat_id: str, telegram_user_id: str) -> Us
 
 def cosplay_connector_status_text(db: Session, user: User) -> str:
     channel = cosplay_connector_channel_payload(db, int(user.id))
-    group_value = get_user_option_value(db, int(user.id), CONNECTOR_VK_GROUP_GROUP)
-    try:
-        group = json.loads(group_value) if group_value else {}
-    except (TypeError, ValueError):
-        group = {}
+    group = cosplay_connector_selected_vk_group(db, int(user.id))
     enabled = get_user_option_value(db, int(user.id), CONNECTOR_ENABLED_GROUP) == "1"
     stop_tags = cosplay_connector_stop_tags(db, int(user.id))
-    has_token = bool(get_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP))
-    vk_ready = bool(has_token and isinstance(group, dict) and group.get("group_id"))
+    has_token = bool(group.get("api_token"))
+    vk_ready = bool(has_token and group.get("group_id"))
     ready = bool(channel.get("chat_id") and vk_ready)
     return (
         f"CosplayConnector: {'включён' if enabled and ready else 'не активен'}\n"
@@ -11317,14 +11327,8 @@ def cosplay_connector_status_text(db: Session, user: User) -> str:
 
 
 def cosplay_connector_vk_ready(db: Session, user_id: int) -> bool:
-    if not get_secret_user_option_value(db, user_id, CONNECTOR_VK_TOKEN_GROUP):
-        return False
-    raw_group = get_user_option_value(db, user_id, CONNECTOR_VK_GROUP_GROUP)
-    try:
-        group = json.loads(raw_group) if raw_group else {}
-    except (TypeError, ValueError):
-        return False
-    return bool(isinstance(group, dict) and group.get("group_id"))
+    group = cosplay_connector_selected_vk_group(db, user_id)
+    return bool(group.get("group_id") and group.get("api_token"))
 
 
 def cosplay_connector_finish_login(
@@ -11384,7 +11388,7 @@ def cosplay_connector_bind_channel_from_message(
     cosplay_connector_set_state(chat_id)
     cosplay_connector_send(
         chat_id,
-        f"Канал «{payload['title']}» подключён. Добавьте CosplayConnector администратором канала, затем настройте /vk_token.",
+        f"Канал «{payload['title']}» подключён. Добавьте CosplayConnector администратором канала, затем настройте /vk_connect.",
     )
     return True
 
@@ -11452,64 +11456,36 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
         cosplay_connector_delete(chat_id, message_id)
         cosplay_connector_finish_login(chat_id, telegram_user_id, text_value, state)
         return
-    if step == "vk_token" and text_value:
-        cosplay_connector_delete(chat_id, message_id)
+    if step == "vk_connect_choice" and text_value:
         user = cosplay_connector_require_premium(chat_id, telegram_user_id)
         if not user:
             cosplay_connector_set_state(chat_id)
             return
-        try:
-            profile_payload = vk_content_api_call(text_value, "users.get", {})
-            permission_payload = vk_content_api_call(text_value, "account.getAppPermissions", {})
-        except RuntimeError as exc:
-            cosplay_connector_send(chat_id, f"VK отклонил токен: {exc}")
-            return
-        if not profile_payload:
-            cosplay_connector_send(chat_id, "VK не подтвердил пользовательский токен.")
-            return
-        try:
-            permission_mask = int(permission_payload)
-        except (TypeError, ValueError):
-            permission_mask = 0
-        missing_permissions = cosplay_connector_missing_vk_permissions(permission_mask)
-        if missing_permissions:
-            cosplay_connector_send(
-                chat_id,
-                "У токена не хватает прав: " + ", ".join(missing_permissions) + ". Получите токен заново через /vk_token.",
-            )
-            return
         with SessionLocal() as db:
-            set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP, text_value)
-            db.commit()
-        cosplay_connector_set_state(chat_id)
-        cosplay_connector_send(chat_id, "Токен проверен и сохранён зашифрованно. Теперь отправьте /vk_group.")
-        return
-    if step == "vk_group" and text_value:
-        user = cosplay_connector_require_premium(chat_id, telegram_user_id)
-        if not user:
-            cosplay_connector_set_state(chat_id)
-            return
-        target = normalize_vk_group_target(text_value)
-        with SessionLocal() as db:
-            token = get_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP)
-        if not target or not token:
-            cosplay_connector_send(chat_id, "Сначала настройте /vk_token, затем пришлите ссылку на сообщество.")
-            return
-        try:
-            group = resolve_content_vk_group_entry(token, "", target)
-        except RuntimeError as exc:
-            cosplay_connector_send(chat_id, f"Не удалось подключить сообщество: {exc}")
-            return
-        stored_group = {
-            "group_id": str(group.get("group_id") or "").strip(),
-            "owner_id": str(group.get("owner_id") or "").strip(),
-            "title": str(group.get("title") or target).strip(),
-        }
-        with SessionLocal() as db:
+            try:
+                selected_index = int(text_value.strip()) - 1
+            except ValueError:
+                selected_index = -1
+            groups = cosplay_connector_available_vk_groups(db, int(user.id))
+            if selected_index < 0 or selected_index >= len(groups):
+                cosplay_connector_send(chat_id, "Отправьте номер сообщества из показанного списка.")
+                return
+            group = groups[selected_index]
+            stored_group = {
+                "group_id": str(group.get("group_id") or "").strip(),
+                "owner_id": str(group.get("owner_id") or "").strip(),
+                "title": str(group.get("title") or group.get("group_id") or "").strip(),
+            }
             set_user_option_value(db, int(user.id), CONNECTOR_VK_GROUP_GROUP, json.dumps(stored_group, ensure_ascii=False))
+            # Remove a separately pasted legacy token after successful migration to shared Planner settings.
+            set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP, "")
             db.commit()
         cosplay_connector_set_state(chat_id)
-        cosplay_connector_send(chat_id, f"Сообщество «{stored_group['title']}» подключено. Включите перенос: /enable")
+        cosplay_connector_send(
+            chat_id,
+            f"Сообщество «{stored_group['title']}» подключено через настройки Cosplay Planner. "
+            "Можно использовать /publish или включить авторепост командой /enable.",
+        )
         return
     if step == "stop_tag" and text_value:
         user = cosplay_connector_require_premium(chat_id, telegram_user_id)
@@ -11545,14 +11521,42 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                 chat_id,
                 "Перешлите сюда любой пост из нужного Telegram-канала. Для закрытого канала пересылайте пост без скрытия автора.",
             )
-    elif lowered == "/vk_token":
-        if cosplay_connector_require_premium(chat_id, telegram_user_id):
-            cosplay_connector_set_state(chat_id, "vk_token")
-            cosplay_connector_send(chat_id, cosplay_connector_vk_token_instructions())
-    elif lowered == "/vk_group":
-        if cosplay_connector_require_premium(chat_id, telegram_user_id):
-            cosplay_connector_set_state(chat_id, "vk_group")
-            cosplay_connector_send(chat_id, "Отправьте ссылку вида https://vk.ru/club123456 или короткий адрес сообщества.")
+    elif lowered in {"/vk_connect", "/vk_token", "/vk_group"}:
+        user = cosplay_connector_require_premium(chat_id, telegram_user_id)
+        if user:
+            with SessionLocal() as db:
+                groups = cosplay_connector_available_vk_groups(db, int(user.id))
+            if not groups:
+                settings_url = VK_MINI_APP_URL or "https://vk.ru/app54760695"
+                cosplay_connector_send(
+                    chat_id,
+                    cosplay_connector_vk_connect_instructions(),
+                    reply_markup={
+                        "inline_keyboard": [[
+                            {"text": "Открыть «Коспи» в VK", "url": settings_url}
+                        ]]
+                    },
+                )
+                return
+            if len(groups) == 1:
+                group = groups[0]
+                stored_group = {
+                    "group_id": str(group.get("group_id") or "").strip(),
+                    "owner_id": str(group.get("owner_id") or "").strip(),
+                    "title": str(group.get("title") or group.get("group_id") or "").strip(),
+                }
+                with SessionLocal() as db:
+                    set_user_option_value(db, int(user.id), CONNECTOR_VK_GROUP_GROUP, json.dumps(stored_group, ensure_ascii=False))
+                    set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP, "")
+                    db.commit()
+                cosplay_connector_send(chat_id, f"Сообщество «{stored_group['title']}» подключено.")
+                return
+            cosplay_connector_set_state(chat_id, "vk_connect_choice")
+            choices = "\n".join(
+                f"{index}. {str(group.get('title') or group.get('group_id') or '').strip()}"
+                for index, group in enumerate(groups, start=1)
+            )
+            cosplay_connector_send(chat_id, "Выберите сообщество и отправьте его номер:\n\n" + choices)
     elif lowered == "/stop_tag":
         if cosplay_connector_require_premium(chat_id, telegram_user_id):
             cosplay_connector_set_state(chat_id, "stop_tag")
@@ -11798,14 +11802,10 @@ def cosplay_connector_publish_for_user(
             if notification_chat_id:
                 cosplay_connector_send(notification_chat_id, "Публикация отменена: Premium не активен.")
             return False
-        token = get_secret_user_option_value(db, user_id, CONNECTOR_VK_TOKEN_GROUP)
-        group_raw = get_user_option_value(db, user_id, CONNECTOR_VK_GROUP_GROUP)
-        try:
-            group = json.loads(group_raw) if group_raw else {}
-        except (TypeError, ValueError):
-            group = {}
+        group = cosplay_connector_selected_vk_group(db, user_id)
+        token = str(group.get("api_token") or "").strip()
         target_chat_id = notification_chat_id or get_user_option_value(db, user_id, CONNECTOR_TELEGRAM_USER_GROUP)
-        if not token or not isinstance(group, dict) or not group.get("group_id"):
+        if not token or not group.get("group_id"):
             if target_chat_id:
                 cosplay_connector_send(target_chat_id, "Публикация отменена: настройка VK не завершена.")
             return False
@@ -11915,8 +11915,7 @@ def start_cosplay_connector_worker() -> None:
                     "commands": [
                         {"command": "login", "description": "Привязать Premium-аккаунт"},
                         {"command": "channel", "description": "Подключить Telegram-канал"},
-                        {"command": "vk_token", "description": "Подключить токен VK"},
-                        {"command": "vk_group", "description": "Выбрать сообщество VK"},
+                        {"command": "vk_connect", "description": "Выбрать подключённое сообщество VK"},
                         {"command": "stop_tag", "description": "Настроить стоп-теги"},
                         {"command": "publish", "description": "Опубликовать материал в VK"},
                         {"command": "enable", "description": "Включить перенос"},
