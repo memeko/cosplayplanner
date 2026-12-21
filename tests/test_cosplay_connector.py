@@ -27,6 +27,19 @@ class CosplayConnectorTests(unittest.TestCase):
         without_video = full_mask ^ main.CONNECTOR_VK_REQUIRED_PERMISSION_BITS["video"]
         self.assertEqual(main.cosplay_connector_missing_vk_permissions(without_video), ["video"])
 
+    def test_stop_tags_are_normalized_and_matched_exactly(self) -> None:
+        tags = main.normalize_cosplay_connector_stop_tags("novk, #Личное  novk invalid/tag")
+        self.assertEqual(tags, ["#novk", "#личное"])
+        self.assertEqual(
+            main.cosplay_connector_matching_stop_tag("Новый пост #ЛИЧНОЕ", tags),
+            "#личное",
+        )
+        self.assertEqual(main.cosplay_connector_matching_stop_tag("Пост #novk2", tags), "")
+
+    def test_stop_tags_are_limited_to_twenty(self) -> None:
+        tags = main.normalize_cosplay_connector_stop_tags(" ".join(f"tag{index}" for index in range(30)))
+        self.assertEqual(len(tags), 20)
+
     def test_album_attachments_are_limited_and_keep_media_order(self) -> None:
         posts = [
             {"photo": [{"file_id": f"small-{index}", "width": 10, "height": 10},

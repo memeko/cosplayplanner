@@ -652,6 +652,7 @@ CONNECTOR_TELEGRAM_CHANNEL_GROUP = "connector_telegram_channel"
 CONNECTOR_VK_TOKEN_GROUP = "connector_vk_user_token"
 CONNECTOR_VK_GROUP_GROUP = "connector_vk_group"
 CONNECTOR_ENABLED_GROUP = "connector_enabled"
+CONNECTOR_STOP_TAGS_GROUP = "connector_stop_tags"
 CONNECTOR_VK_REQUIRED_PERMISSION_BITS = {
     "photos": 4,
     "video": 16,
@@ -11170,6 +11171,7 @@ def cosplay_connector_help_text() -> str:
         "/channel — подключить Telegram-канал\n"
         "/vk_token — сохранить пользовательский токен VK\n"
         "/vk_group — выбрать сообщество VK\n"
+        "/stop_tag — настроить теги, запрещающие авторепост\n"
         "/publish — опубликовать текст, фото, альбом или видео через бота\n"
         "/enable и /disable — включить или остановить перенос\n"
         "/status — проверить настройку\n"
@@ -11239,6 +11241,41 @@ def cosplay_connector_channel_payload(db: Session, user_id: int) -> dict[str, st
     }
 
 
+def normalize_cosplay_connector_stop_tags(raw_value: str | None) -> list[str]:
+    raw_tags = re.split(r"[,;\s]+", str(raw_value or "").strip())
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw_tag in raw_tags:
+        tag = raw_tag.strip().casefold()
+        if not tag:
+            continue
+        if not tag.startswith("#"):
+            tag = f"#{tag}"
+        if not re.fullmatch(r"#[\w-]{1,64}", tag, flags=re.UNICODE):
+            continue
+        if tag in seen:
+            continue
+        seen.add(tag)
+        result.append(tag)
+    return result[:20]
+
+
+def cosplay_connector_stop_tags(db: Session, user_id: int) -> list[str]:
+    return normalize_cosplay_connector_stop_tags(
+        get_user_option_value(db, user_id, CONNECTOR_STOP_TAGS_GROUP)
+    )
+
+
+def cosplay_connector_matching_stop_tag(text_value: str | None, stop_tags: list[str]) -> str:
+    if not stop_tags:
+        return ""
+    post_tags = {
+        tag.casefold()
+        for tag in re.findall(r"(?<!\w)#[\w-]+", str(text_value or ""), flags=re.UNICODE)
+    }
+    return next((tag for tag in stop_tags if tag.casefold() in post_tags), "")
+
+
 def cosplay_connector_require_premium(chat_id: str, telegram_user_id: str) -> User | None:
     with SessionLocal() as db:
         user = cosplay_connector_user(db, telegram_user_id)
@@ -11263,6 +11300,7 @@ def cosplay_connector_status_text(db: Session, user: User) -> str:
     except (TypeError, ValueError):
         group = {}
     enabled = get_user_option_value(db, int(user.id), CONNECTOR_ENABLED_GROUP) == "1"
+    stop_tags = cosplay_connector_stop_tags(db, int(user.id))
     has_token = bool(get_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP))
     vk_ready = bool(has_token and isinstance(group, dict) and group.get("group_id"))
     ready = bool(channel.get("chat_id") and vk_ready)
@@ -11272,6 +11310,7 @@ def cosplay_connector_status_text(db: Session, user: User) -> str:
         f"Telegram-канал: {channel.get('title') or channel.get('username') or 'не подключён'}\n"
         f"VK-токен: {'сохранён' if has_token else 'не задан'}\n"
         f"Сообщество VK: {str(group.get('title') or group.get('group_id') or 'не выбрано')}\n"
+        f"Стоп-теги: {', '.join(stop_tags) if stop_tags else 'не заданы'}\n"
         f"Прямая публикация: {'готова' if vk_ready else 'не настроена'}\n"
         f"Авторепост канала: {'готов' if ready else 'не настроен'}"
     )
@@ -11472,6 +11511,25 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
         cosplay_connector_set_state(chat_id)
         cosplay_connector_send(chat_id, f"Сообщество «{stored_group['title']}» подключено. Включите перенос: /enable")
         return
+    if step == "stop_tag" and text_value:
+        user = cosplay_connector_require_premium(chat_id, telegram_user_id)
+        if not user:
+            cosplay_connector_set_state(chat_id)
+            return
+        normalized_input = text_value.strip().casefold()
+        tags = [] if normalized_input in {"-", "нет", "off", "clear", "очистить"} else normalize_cosplay_connector_stop_tags(text_value)
+        if not tags and normalized_input not in {"-", "нет", "off", "clear", "очистить"}:
+            cosplay_connector_send(chat_id, "Не удалось распознать тег. Пример: #novk или #личное, #черновик")
+            return
+        with SessionLocal() as db:
+            set_user_option_value(db, int(user.id), CONNECTOR_STOP_TAGS_GROUP, " ".join(tags))
+            db.commit()
+        cosplay_connector_set_state(chat_id)
+        cosplay_connector_send(
+            chat_id,
+            ("Стоп-теги сохранены: " + ", ".join(tags)) if tags else "Стоп-теги очищены.",
+        )
+        return
 
     lowered = text_value.casefold().split("@", 1)[0]
     if lowered in {"/start", "/help"}:
@@ -11495,6 +11553,14 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
         if cosplay_connector_require_premium(chat_id, telegram_user_id):
             cosplay_connector_set_state(chat_id, "vk_group")
             cosplay_connector_send(chat_id, "Отправьте ссылку вида https://vk.ru/club123456 или короткий адрес сообщества.")
+    elif lowered == "/stop_tag":
+        if cosplay_connector_require_premium(chat_id, telegram_user_id):
+            cosplay_connector_set_state(chat_id, "stop_tag")
+            cosplay_connector_send(
+                chat_id,
+                "Отправьте один или несколько стоп-тегов через пробел или запятую, например: #novk #личное. "
+                "Для удаления всех стоп-тегов отправьте «очистить».",
+            )
     elif lowered == "/publish":
         user = cosplay_connector_require_premium(chat_id, telegram_user_id)
         if user:
@@ -11539,6 +11605,7 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                     CONNECTOR_VK_TOKEN_GROUP,
                     CONNECTOR_VK_GROUP_GROUP,
                     CONNECTOR_ENABLED_GROUP,
+                    CONNECTOR_STOP_TAGS_GROUP,
                 ):
                     set_user_option_value(db, int(user.id), group_name, "")
                 db.commit()
@@ -11781,6 +11848,7 @@ def cosplay_connector_relay_channel_post(channel_post: dict[str, Any]) -> None:
             select(UserOption).where(UserOption.group == CONNECTOR_TELEGRAM_CHANNEL_GROUP)
         ).scalars().all()
         user_ids: list[int] = []
+        post_text = str(channel_post.get("text") or channel_post.get("caption") or "").strip()
         for row in channel_rows:
             try:
                 channel_config = json.loads(str(row.value or ""))
@@ -11788,8 +11856,22 @@ def cosplay_connector_relay_channel_post(channel_post: dict[str, Any]) -> None:
                 continue
             if not isinstance(channel_config, dict) or str(channel_config.get("chat_id") or "") != source_chat_id:
                 continue
-            if get_user_option_value(db, int(row.user_id), CONNECTOR_ENABLED_GROUP) == "1":
-                user_ids.append(int(row.user_id))
+            row_user_id = int(row.user_id)
+            if get_user_option_value(db, row_user_id, CONNECTOR_ENABLED_GROUP) != "1":
+                continue
+            matched_tag = cosplay_connector_matching_stop_tag(
+                post_text,
+                cosplay_connector_stop_tags(db, row_user_id),
+            )
+            if matched_tag:
+                connector_chat_id = get_user_option_value(db, row_user_id, CONNECTOR_TELEGRAM_USER_GROUP)
+                if connector_chat_id:
+                    cosplay_connector_send(
+                        connector_chat_id,
+                        f"Кросспост пропущен: найден стоп-тег {matched_tag}.",
+                    )
+                continue
+            user_ids.append(row_user_id)
     for user_id in user_ids:
         cosplay_connector_publish_for_user(user_id, channel_post)
 
@@ -11835,6 +11917,7 @@ def start_cosplay_connector_worker() -> None:
                         {"command": "channel", "description": "Подключить Telegram-канал"},
                         {"command": "vk_token", "description": "Подключить токен VK"},
                         {"command": "vk_group", "description": "Выбрать сообщество VK"},
+                        {"command": "stop_tag", "description": "Настроить стоп-теги"},
                         {"command": "publish", "description": "Опубликовать материал в VK"},
                         {"command": "enable", "description": "Включить перенос"},
                         {"command": "disable", "description": "Остановить перенос"},
