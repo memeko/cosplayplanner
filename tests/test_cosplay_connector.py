@@ -65,6 +65,20 @@ class CosplayConnectorTests(unittest.TestCase):
             "Пост без текста · медиа: 1",
         )
 
+    def test_vk_pull_read_token_never_falls_back_to_group_token(self) -> None:
+        with (
+            patch.object(main, "get_secret_user_option_value", return_value=""),
+            patch.object(main, "CONTENT_VK_SERVICE_TOKEN", ""),
+            patch.object(main, "VK_API_TOKEN", "server-read-token"),
+        ):
+            self.assertEqual(main.cosplay_connector_vk_read_token(object(), 42), "server-read-token")
+        with (
+            patch.object(main, "get_secret_user_option_value", return_value=""),
+            patch.object(main, "CONTENT_VK_SERVICE_TOKEN", ""),
+            patch.object(main, "VK_API_TOKEN", ""),
+        ):
+            self.assertEqual(main.cosplay_connector_vk_read_token(object(), 42), "")
+
     def test_vk_pull_selects_largest_photo(self) -> None:
         photo = {
             "sizes": [

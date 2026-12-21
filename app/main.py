@@ -11326,24 +11326,40 @@ def cosplay_connector_post_preview(post: dict[str, Any], *, word_limit: int = 9)
     return f"Пост без текста · медиа: {media_count}" if media_count else "Пост без текста"
 
 
+def cosplay_connector_vk_read_token(db: Session, user_id: int) -> str:
+    return str(
+        get_secret_user_option_value(db, user_id, CONTENT_VK_READ_TOKEN_GROUP)
+        or CONTENT_VK_SERVICE_TOKEN
+        or VK_API_TOKEN
+        or ""
+    ).strip()
+
+
 def cosplay_connector_fetch_latest_vk_posts(db: Session, user_id: int) -> tuple[list[dict[str, Any]], str]:
     group = cosplay_connector_selected_vk_group(db, user_id)
     owner_id = str(group.get("owner_id") or "").strip()
     if not owner_id:
         raise RuntimeError("Сначала выберите сообщество командой /vk_connect.")
-    read_token = str(
-        get_secret_user_option_value(db, user_id, CONTENT_VK_READ_TOKEN_GROUP)
-        or CONTENT_VK_SERVICE_TOKEN
-        or group.get("api_token")
-        or ""
-    ).strip()
+    read_token = cosplay_connector_vk_read_token(db, user_id)
     if not read_token:
-        raise RuntimeError("Для чтения стены VK не найден подходящий токен.")
-    payload = vk_content_api_call(
-        read_token,
-        "wall.get",
-        {"owner_id": owner_id, "filter": "owner", "count": 5, "offset": 0},
-    )
+        raise RuntimeError(
+            "не настроен ключ чтения стены. Добавьте сервисный или пользовательский ключ в поле "
+            "«Сервисный ключ VK для чтения» в настройках контент-плана либо задайте VK_API_TOKEN на сервере. "
+            "Ключ сообщества для wall.get не подходит"
+        )
+    try:
+        payload = vk_content_api_call(
+            read_token,
+            "wall.get",
+            {"owner_id": owner_id, "filter": "owner", "count": 5, "offset": 0},
+        )
+    except RuntimeError as exc:
+        if "код 27" in str(exc) or "Group authorization failed" in str(exc):
+            raise RuntimeError(
+                "настроенный ключ чтения оказался ключом сообщества. Для wall.get нужен сервисный "
+                "или пользовательский ключ; обновите «Сервисный ключ VK для чтения» либо VK_API_TOKEN"
+            ) from exc
+        raise
     items = payload.get("items") if isinstance(payload, dict) else []
     posts = [item for item in items if isinstance(item, dict) and item.get("id")][:5]
     return posts, read_token
