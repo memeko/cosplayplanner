@@ -106,6 +106,16 @@ class CosplanFeatureTests(unittest.TestCase):
         self.assertIn("plan_filter=no_photoset", template)
         self.assertIn("Без фотосета", template)
 
+    def test_coproplayer_fields_are_in_the_main_form_section(self) -> None:
+        template = Path("app/templates/cosplan_form.html").read_text(encoding="utf-8")
+        main_section = template.index('<section class="box">', template.index('<form method="post"'))
+        costume_section = template.index('<section class="box personal-card-section">', main_section)
+        coproplayer_fields = template.index('id="coproplayer_rows"')
+
+        self.assertLess(main_section, coproplayer_fields)
+        self.assertLess(coproplayer_fields, costume_section)
+        self.assertEqual(template.count('id="coproplayer_rows"'), 1)
+
     def test_owner_cannot_be_added_as_own_coproplayer(self) -> None:
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)

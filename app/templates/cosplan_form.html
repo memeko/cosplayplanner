@@ -303,6 +303,26 @@
       Описание AU
       <textarea name="au_text" rows="3">{{ form.au_text }}</textarea>
     </label>
+
+    <h3>Сокосплеер(ы)</h3>
+    <div id="coproplayer_rows">
+      {% for value in form.coproplayer_alias_rows %}
+      <div class="coproplayer-row alias-suggest">
+        <input
+          type="text"
+          name="coproplayer_alias"
+          value="{{ value }}"
+          list="coproplayer-alias-options"
+          class="coproplayer-alias-input"
+          placeholder="Ник сокосплеера"
+          autocomplete="off"
+        />
+        <button type="button" class="btn btn-danger coproplayer-remove-btn">Удалить</button>
+        <div class="alias-suggest-list"></div>
+      </div>
+      {% endfor %}
+    </div>
+    <button type="button" class="btn" id="add_coproplayer_btn">Добавить ещё</button>
   </section>
 
   <section class="box personal-card-section">
@@ -877,25 +897,6 @@
       </label>
     </div>
 
-    <h3>Сокосплеер(ы)</h3>
-    <div id="coproplayer_rows">
-      {% for value in form.coproplayer_alias_rows %}
-      <div class="coproplayer-row alias-suggest">
-        <input
-          type="text"
-          name="coproplayer_alias"
-          value="{{ value }}"
-          list="coproplayer-alias-options"
-          class="coproplayer-alias-input"
-          placeholder="Ник сокосплеера"
-          autocomplete="off"
-        />
-        <button type="button" class="btn btn-danger coproplayer-remove-btn">Удалить</button>
-        <div class="alias-suggest-list"></div>
-      </div>
-      {% endfor %}
-    </div>
-    <button type="button" class="btn" id="add_coproplayer_btn">Добавить ещё</button>
   </section>
 
   {% set budget_venue = form.group_budget.sections.venue|selectattr('name', 'equalto', 'Помещение / студия')|first %}
