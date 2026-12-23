@@ -21,6 +21,11 @@ class CosplayConnectorTests(unittest.TestCase):
         self.assertIn("Отправлять токен в Telegram больше не нужно", text)
         self.assertIn("повторите /vk_connect", text)
 
+    def test_help_exposes_manual_vk_retry_button(self) -> None:
+        help_text = main.cosplay_connector_help_text()
+        self.assertIn("/send_vk", help_text)
+        self.assertIn("повторно отправить пост Telegram в VK", help_text)
+
     def test_connector_reuses_working_group_from_cospi_settings(self) -> None:
         groups = [
             {"group_id": "10", "owner_id": "-10", "title": "Без токена", "api_token": ""},

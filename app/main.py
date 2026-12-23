@@ -11197,6 +11197,7 @@ def cosplay_connector_help_text() -> str:
         "/vk_connect — выбрать подключённое в Planner сообщество VK\n"
         "/stop_tag — настроить теги, запрещающие авторепост\n"
         "/publish — опубликовать текст, фото, альбом или видео через бота\n"
+        "/send_vk — вручную повторно отправить пост Telegram в VK\n"
         "/pull_vk — выбрать одну из пяти последних записей VK и импортировать в Telegram\n"
         "/enable и /disable — включить или остановить перенос\n"
         "/status — проверить настройку\n"
@@ -11665,7 +11666,7 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
         cosplay_connector_set_state(chat_id)
         cosplay_connector_send(chat_id, "Текущее действие отменено.")
         return
-    if step == "publish":
+    if step in {"publish", "publish_album"}:
         has_publishable_content = bool(
             text_value
             or str(message.get("caption") or "").strip()
@@ -11680,6 +11681,10 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
             cosplay_connector_set_state(chat_id)
             return
         media_group_id = str(message.get("media_group_id") or "").strip()
+        expected_media_group_id = str(state.get("media_group_id") or "").strip()
+        if step == "publish_album" and expected_media_group_id and media_group_id != expected_media_group_id:
+            cosplay_connector_send(chat_id, "Сначала дождитесь отправки выбранного альбома или используйте /cancel.")
+            return
         if media_group_id:
             key = f"direct:{user.id}:{media_group_id}"
             with cosplay_connector_media_lock:
@@ -11693,7 +11698,7 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                     },
                 )
                 pending["posts"].append(message)
-            cosplay_connector_set_state(chat_id)
+            cosplay_connector_set_state(chat_id, "publish_album", media_group_id=media_group_id)
             return
         cosplay_connector_set_state(chat_id)
         cosplay_connector_publish_for_user(
@@ -11821,7 +11826,7 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                 "Отправьте один или несколько стоп-тегов через пробел или запятую, например: #novk #личное. "
                 "Для удаления всех стоп-тегов отправьте «очистить».",
             )
-    elif lowered == "/publish":
+    elif lowered in {"/publish", "/send_vk"}:
         user = cosplay_connector_require_premium(chat_id, telegram_user_id)
         if user:
             with SessionLocal() as db:
@@ -11833,7 +11838,12 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
             cosplay_connector_set_state(chat_id, "publish")
             cosplay_connector_send(
                 chat_id,
-                "Отправьте одним сообщением текст, фотографию с подписью, альбом или видео. Следующее сообщение будет опубликовано в VK.",
+                (
+                    "Перешлите сюда не доставленный пост из Telegram-канала либо отправьте текст, фотографию, "
+                    "альбом или видео. Материал будет опубликован в VK сразу, без пятиминутной задержки."
+                    if lowered == "/send_vk"
+                    else "Отправьте одним сообщением текст, фотографию с подписью, альбом или видео. Следующее сообщение будет опубликовано в VK."
+                ),
             )
     elif lowered == "/pull_vk":
         cosplay_connector_show_vk_posts(chat_id, telegram_user_id)
@@ -12065,6 +12075,8 @@ def cosplay_connector_flush_media_groups(*, max_age_seconds: float = 3.0) -> Non
                 channel_post,
                 notification_chat_id=notification_chat_id,
             )
+            if notification_chat_id:
+                cosplay_connector_set_state(notification_chat_id)
         else:
             cosplay_connector_schedule_crosspost(channel_post)
 
@@ -12345,6 +12357,7 @@ def start_cosplay_connector_worker() -> None:
                         {"command": "vk_connect", "description": "Выбрать подключённое сообщество VK"},
                         {"command": "stop_tag", "description": "Настроить стоп-теги"},
                         {"command": "publish", "description": "Опубликовать материал в VK"},
+                        {"command": "send_vk", "description": "Повторно отправить пост в VK"},
                         {"command": "pull_vk", "description": "Импортировать одну из 5 записей VK"},
                         {"command": "enable", "description": "Включить перенос"},
                         {"command": "disable", "description": "Остановить перенос"},
