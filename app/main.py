@@ -7658,7 +7658,13 @@ def load_content_photo_binary(photo_ref: str) -> tuple[str, bytes, str]:
     return filename, response.content, media_type
 
 
-def upload_content_photo_to_vk(token: str, group_id: str, photo_ref: str) -> str:
+def upload_content_binary_to_vk_document(
+    token: str,
+    group_id: str,
+    filename: str,
+    file_bytes: bytes,
+    media_type: str,
+) -> str:
     upload_payload = vk_content_api_call(
         token,
         "docs.getWallUploadServer",
@@ -7670,7 +7676,6 @@ def upload_content_photo_to_vk(token: str, group_id: str, photo_ref: str) -> str
     if not upload_url:
         raise RuntimeError("VK не вернул upload_url для изображений.")
 
-    filename, file_bytes, media_type = load_content_photo_binary(photo_ref)
     try:
         upload_response = requests.post(
             upload_url,
@@ -7712,6 +7717,17 @@ def upload_content_photo_to_vk(token: str, group_id: str, photo_ref: str) -> str
     if access_key:
         attachment = f"{attachment}_{access_key}"
     return attachment
+
+
+def upload_content_photo_to_vk(token: str, group_id: str, photo_ref: str) -> str:
+    filename, file_bytes, media_type = load_content_photo_binary(photo_ref)
+    return upload_content_binary_to_vk_document(
+        token,
+        group_id,
+        filename,
+        file_bytes,
+        media_type,
+    )
 
 
 def mark_content_post_vk_published(
@@ -12074,7 +12090,22 @@ def cosplay_connector_download_file(file_id: str) -> tuple[str, bytes, str]:
 
 
 def cosplay_connector_upload_vk_photo(token: str, group_id: str, file_id: str) -> str:
-    server = vk_content_api_call(token, "photos.getWallUploadServer", {"group_id": group_id})
+    try:
+        server = vk_content_api_call(token, "photos.getWallUploadServer", {"group_id": group_id})
+    except RuntimeError as exc:
+        error_text = str(exc)
+        if "код 27" not in error_text and "Group authorization failed" not in error_text:
+            raise
+        # Community keys cannot use the native wall-photo upload methods. Reuse the
+        # document-image path already used by the Cospi Mini App publisher.
+        filename, content, media_type = cosplay_connector_download_file(file_id)
+        return upload_content_binary_to_vk_document(
+            token,
+            group_id,
+            filename,
+            content,
+            media_type,
+        )
     upload_url = str(server.get("upload_url") or "") if isinstance(server, dict) else ""
     if not upload_url:
         raise RuntimeError("VK не вернул сервер загрузки фотографии.")
@@ -12088,16 +12119,28 @@ def cosplay_connector_upload_vk_photo(token: str, group_id: str, file_id: str) -
         upload_payload = upload_response.json() if upload_response.content else {}
     except (requests.RequestException, ValueError) as exc:
         raise RuntimeError("Не удалось загрузить фотографию в VK.") from exc
-    saved = vk_content_api_call(
-        token,
-        "photos.saveWallPhoto",
-        {
-            "group_id": group_id,
-            "server": upload_payload.get("server"),
-            "photo": upload_payload.get("photo"),
-            "hash": upload_payload.get("hash"),
-        },
-    )
+    try:
+        saved = vk_content_api_call(
+            token,
+            "photos.saveWallPhoto",
+            {
+                "group_id": group_id,
+                "server": upload_payload.get("server"),
+                "photo": upload_payload.get("photo"),
+                "hash": upload_payload.get("hash"),
+            },
+        )
+    except RuntimeError as exc:
+        error_text = str(exc)
+        if "код 27" not in error_text and "Group authorization failed" not in error_text:
+            raise
+        return upload_content_binary_to_vk_document(
+            token,
+            group_id,
+            filename,
+            content,
+            media_type,
+        )
     photo = saved[0] if isinstance(saved, list) and saved and isinstance(saved[0], dict) else {}
     owner_id = str(photo.get("owner_id") or "").strip()
     photo_id = str(photo.get("id") or "").strip()

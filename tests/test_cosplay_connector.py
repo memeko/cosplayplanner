@@ -127,6 +127,36 @@ class CosplayConnectorTests(unittest.TestCase):
         self.assertEqual(attachments[0], "photo-large-0")
         self.assertEqual(attachments[-1], "photo-large-9")
 
+    def test_photo_upload_falls_back_to_cospi_document_flow_on_group_auth_error(self) -> None:
+        with (
+            patch.object(
+                main,
+                "vk_content_api_call",
+                side_effect=RuntimeError(
+                    "VK API (photos.getWallUploadServer) [код 27]: Group authorization failed"
+                ),
+            ),
+            patch.object(
+                main,
+                "cosplay_connector_download_file",
+                return_value=("photo.jpg", b"image", "image/jpeg"),
+            ),
+            patch.object(
+                main,
+                "upload_content_binary_to_vk_document",
+                return_value="doc-1_2",
+            ) as fallback,
+        ):
+            attachment = main.cosplay_connector_upload_vk_photo("group-token", "123", "tg-file")
+        self.assertEqual(attachment, "doc-1_2")
+        fallback.assert_called_once_with(
+            "group-token",
+            "123",
+            "photo.jpg",
+            b"image",
+            "image/jpeg",
+        )
+
     def test_media_group_is_flushed_as_one_post(self) -> None:
         update_one = {
             "channel_post": {
