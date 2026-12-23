@@ -121,7 +121,7 @@ class CosplayConnectorTests(unittest.TestCase):
         with patch.object(
             main,
             "cosplay_connector_upload_vk_photo",
-            side_effect=lambda _token, _group, file_id: f"photo-{file_id}",
+            side_effect=lambda _token, _group, file_id, **_kwargs: f"photo-{file_id}",
         ):
             attachments = main.cosplay_connector_vk_attachments(
                 "token",
@@ -161,6 +161,42 @@ class CosplayConnectorTests(unittest.TestCase):
             b"image",
             "image/jpeg",
         )
+
+    def test_photo_upload_uses_secondary_user_token_after_group_token_denied(self) -> None:
+        class UploadResponse:
+            ok = True
+            status_code = 200
+            content = b"{}"
+
+            @staticmethod
+            def json():
+                return {"server": 1, "photo": "payload", "hash": "hash"}
+
+        def api_call(token, method, _params):
+            if token == "group-token" and method == "photos.getWallUploadServer":
+                raise RuntimeError("VK API [код 27]: Group authorization failed")
+            if token == "user-token" and method == "photos.getWallUploadServer":
+                return {"upload_url": "https://upload.test"}
+            if token == "user-token" and method == "photos.saveWallPhoto":
+                return [{"owner_id": -123, "id": 77}]
+            raise AssertionError((token, method))
+
+        with (
+            patch.object(main, "vk_content_api_call", side_effect=api_call),
+            patch.object(
+                main,
+                "cosplay_connector_download_file",
+                return_value=("photo.jpg", b"image", "image/jpeg"),
+            ),
+            patch.object(main.requests, "post", return_value=UploadResponse()),
+        ):
+            attachment = main.cosplay_connector_upload_vk_photo(
+                "group-token",
+                "123",
+                "tg-file",
+                media_token="user-token",
+            )
+        self.assertEqual(attachment, "photo-123_77")
 
     def test_media_group_is_flushed_as_one_post(self) -> None:
         update_one = {

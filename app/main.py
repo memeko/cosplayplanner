@@ -12101,79 +12101,104 @@ def cosplay_connector_download_file(file_id: str) -> tuple[str, bytes, str]:
     return filename, response.content, media_type
 
 
-def cosplay_connector_upload_vk_photo(token: str, group_id: str, file_id: str) -> str:
-    try:
-        server = vk_content_api_call(token, "photos.getWallUploadServer", {"group_id": group_id})
-    except RuntimeError as exc:
-        error_text = str(exc)
-        if "код 27" not in error_text and "Group authorization failed" not in error_text:
-            raise
-        # Community keys cannot use the native wall-photo upload methods. Reuse the
-        # document-image path already used by the Cospi Mini App publisher.
-        filename, content, media_type = cosplay_connector_download_file(file_id)
-        return upload_content_binary_to_vk_document(
-            token,
-            group_id,
-            filename,
-            content,
-            media_type,
-        )
-    upload_url = str(server.get("upload_url") or "") if isinstance(server, dict) else ""
-    if not upload_url:
-        raise RuntimeError("VK не вернул сервер загрузки фотографии.")
+def cosplay_connector_upload_vk_photo(
+    token: str,
+    group_id: str,
+    file_id: str,
+    *,
+    media_token: str = "",
+) -> str:
     filename, content, media_type = cosplay_connector_download_file(file_id)
-    try:
-        upload_response = requests.post(
-            upload_url,
-            files={"photo": (filename, content, media_type)},
-            timeout=max(30, HTTP_TIMEOUT_SECONDS * 6),
-        )
-        upload_payload = upload_response.json() if upload_response.content else {}
-    except (requests.RequestException, ValueError) as exc:
-        raise RuntimeError("Не удалось загрузить фотографию в VK.") from exc
-    try:
-        saved = vk_content_api_call(
-            token,
-            "photos.saveWallPhoto",
-            {
-                "group_id": group_id,
-                "server": upload_payload.get("server"),
-                "photo": upload_payload.get("photo"),
-                "hash": upload_payload.get("hash"),
-            },
-        )
-    except RuntimeError as exc:
-        error_text = str(exc)
-        if "код 27" not in error_text and "Group authorization failed" not in error_text:
-            raise
-        return upload_content_binary_to_vk_document(
-            token,
-            group_id,
-            filename,
-            content,
-            media_type,
-        )
-    photo = saved[0] if isinstance(saved, list) and saved and isinstance(saved[0], dict) else {}
-    owner_id = str(photo.get("owner_id") or "").strip()
-    photo_id = str(photo.get("id") or "").strip()
-    if not owner_id or not photo_id:
-        raise RuntimeError("VK не вернул сохранённую фотографию.")
-    return f"photo{owner_id}_{photo_id}"
+    candidate_tokens: list[str] = []
+    for candidate in (token, media_token):
+        normalized = str(candidate or "").strip()
+        if normalized and normalized not in candidate_tokens:
+            candidate_tokens.append(normalized)
+
+    for candidate_token in candidate_tokens:
+        try:
+            server = vk_content_api_call(
+                candidate_token,
+                "photos.getWallUploadServer",
+                {"group_id": group_id},
+            )
+            upload_url = str(server.get("upload_url") or "") if isinstance(server, dict) else ""
+            if not upload_url:
+                raise RuntimeError("VK не вернул сервер загрузки фотографии.")
+            upload_response = requests.post(
+                upload_url,
+                files={"photo": (filename, content, media_type)},
+                timeout=max(30, HTTP_TIMEOUT_SECONDS * 6),
+            )
+            if not upload_response.ok:
+                raise RuntimeError(f"Сервер загрузки фото VK вернул HTTP {upload_response.status_code}.")
+            upload_payload = upload_response.json() if upload_response.content else {}
+            saved = vk_content_api_call(
+                candidate_token,
+                "photos.saveWallPhoto",
+                {
+                    "group_id": group_id,
+                    "server": upload_payload.get("server"),
+                    "photo": upload_payload.get("photo"),
+                    "hash": upload_payload.get("hash"),
+                },
+            )
+            photo = saved[0] if isinstance(saved, list) and saved and isinstance(saved[0], dict) else {}
+            owner_id = str(photo.get("owner_id") or "").strip()
+            photo_id = str(photo.get("id") or "").strip()
+            if not owner_id or not photo_id:
+                raise RuntimeError("VK не вернул сохранённую фотографию.")
+            return f"photo{owner_id}_{photo_id}"
+        except (RuntimeError, requests.RequestException, ValueError):
+            continue
+
+    for candidate_token in candidate_tokens:
+        try:
+            return upload_content_binary_to_vk_document(
+                candidate_token,
+                group_id,
+                filename,
+                content,
+                media_type,
+            )
+        except RuntimeError:
+            continue
+
+    raise RuntimeError(
+        "VK не разрешил загрузить изображение ни как фото, ни как документ. В сообществе включите раздел "
+        "«Документы», затем в «Коспи» замените ключ сообщества на ключ с правами «Стена» и «Документы». "
+        "Если настроен отдельный пользовательский ключ чтения, его владелец должен быть редактором или администратором сообщества."
+    )
 
 
-def cosplay_connector_upload_vk_video(token: str, group_id: str, video: dict[str, Any]) -> str:
+def cosplay_connector_upload_vk_video(
+    token: str,
+    group_id: str,
+    video: dict[str, Any],
+    *,
+    media_token: str = "",
+) -> str:
     file_id = str(video.get("file_id") or "").strip()
     if not file_id:
         raise RuntimeError("Telegram не передал идентификатор видео.")
-    save_payload = vk_content_api_call(
-        token,
-        "video.save",
-        {
-            "group_id": group_id,
-            "name": "Публикация из Telegram",
-            "wallpost": 0,
-        },
-    )
+    save_payload: Any = None
+    last_error: RuntimeError | None = None
+    for candidate_token in dict.fromkeys(filter(None, [token, media_token])):
+        try:
+            save_payload = vk_content_api_call(
+                candidate_token,
+                "video.save",
+                {
+                    "group_id": group_id,
+                    "name": "Публикация из Telegram",
+                    "wallpost": 0,
+                },
+            )
+            break
+        except RuntimeError as exc:
+            last_error = exc
+    if save_payload is None and last_error:
+        raise last_error
     if not isinstance(save_payload, dict):
         raise RuntimeError("VK не подготовил загрузку видео.")
     upload_url = str(save_payload.get("upload_url") or "").strip()
@@ -12203,6 +12228,8 @@ def cosplay_connector_vk_attachments(
     token: str,
     group_id: str,
     channel_post: dict[str, Any],
+    *,
+    media_token: str = "",
 ) -> list[str]:
     attachments: list[str] = []
     media_items = channel_post.get("_connector_media_items")
@@ -12210,7 +12237,9 @@ def cosplay_connector_vk_attachments(
         for item in media_items[:10]:
             if not isinstance(item, dict):
                 continue
-            attachments.extend(cosplay_connector_vk_attachments(token, group_id, item))
+            attachments.extend(
+                cosplay_connector_vk_attachments(token, group_id, item, media_token=media_token)
+            )
         return attachments
     photos = channel_post.get("photo") if isinstance(channel_post.get("photo"), list) else []
     photo_candidates = [item for item in photos if isinstance(item, dict) and item.get("file_id")]
@@ -12220,11 +12249,18 @@ def cosplay_connector_vk_attachments(
             key=lambda item: int(item.get("file_size") or 0) or int(item.get("width") or 0) * int(item.get("height") or 0),
         )
         attachments.append(
-            cosplay_connector_upload_vk_photo(token, group_id, str(best_photo.get("file_id") or ""))
+            cosplay_connector_upload_vk_photo(
+                token,
+                group_id,
+                str(best_photo.get("file_id") or ""),
+                media_token=media_token,
+            )
         )
     video = channel_post.get("video") if isinstance(channel_post.get("video"), dict) else None
     if video:
-        attachments.append(cosplay_connector_upload_vk_video(token, group_id, video))
+        attachments.append(
+            cosplay_connector_upload_vk_video(token, group_id, video, media_token=media_token)
+        )
     return attachments
 
 
@@ -12242,6 +12278,7 @@ def cosplay_connector_publish_for_user(
             return False
         group = cosplay_connector_selected_vk_group(db, user_id)
         token = str(group.get("api_token") or "").strip()
+        media_token = cosplay_connector_vk_read_token(db, user_id)
         target_chat_id = notification_chat_id or get_user_option_value(db, user_id, CONNECTOR_TELEGRAM_USER_GROUP)
         if not token or not group.get("group_id"):
             if target_chat_id:
@@ -12249,7 +12286,12 @@ def cosplay_connector_publish_for_user(
             return False
         message_text = str(post_payload.get("text") or post_payload.get("caption") or "").strip()
         try:
-            attachments = cosplay_connector_vk_attachments(token, str(group["group_id"]), post_payload)
+            attachments = cosplay_connector_vk_attachments(
+                token,
+                str(group["group_id"]),
+                post_payload,
+                media_token=media_token,
+            )
             wall_params: dict[str, Any] = {
                 "owner_id": f"-{group['group_id']}",
                 "from_group": 1,
