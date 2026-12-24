@@ -36436,7 +36436,7 @@ async def vk_connector_oauth_start(request: Request, db: Session = Depends(get_d
     set_secret_user_option_value(db, user.id, CONNECTOR_VK_OAUTH_PENDING, json.dumps(pending))
     db.commit()
     params = {
-        "client_id": VK_MINI_APP_ID, "response_type": "code", "redirect_uri": VK_CONNECTOR_REDIRECT_URI,
+        "client_id": VKID_APP_ID, "response_type": "code", "redirect_uri": VK_CONNECTOR_REDIRECT_URI,
         "scope": "groups wall photos", "state": state,
         "code_challenge": challenge, "code_challenge_method": "S256",
     }
@@ -36480,7 +36480,7 @@ def vk_connector_oauth_callback(
         response = requests.post(
             "https://id.vk.ru/oauth2/auth",
             data={
-                "grant_type": "authorization_code", "client_id": VK_MINI_APP_ID,
+                "grant_type": "authorization_code", "client_id": VKID_APP_ID,
                 "redirect_uri": VK_CONNECTOR_REDIRECT_URI, "code": code, "device_id": device_id,
                 "state": state, "code_verifier": pending["verifier"],
             },
