@@ -38,9 +38,9 @@
 <main>
   <section class="card">
     <h1>Публикация в VK</h1>
-    <p class="muted">Выберите пост и сообщества. Фотографии загрузятся в VK как нативные фото, а токен останется внутри VK на вашем устройстве. VK покажет окно подтверждения для каждого сообщества; запись публикуется сразу.</p>
+    <p class="muted">Выберите пост и сообщества. Для обычной публикации токен остаётся внутри VK на вашем устройстве. VK покажет окно подтверждения для каждого сообщества; запись публикуется сразу.</p>
     <div class="actions">
-      <button type="button" id="accessButton">Предоставить доступ</button>
+      <button type="button" id="accessButton">Предоставить доступ VK</button>
       <button type="button" id="reloadButton" class="secondary" hidden>Обновить список</button>
     </div>
     <div id="workspace" hidden>
@@ -48,7 +48,15 @@
       <select id="postSelect"></select>
       <label>Ваши сообщества</label>
       <div id="groups" class="groups"></div>
-      <button type="button" id="publishButton">Опубликовать с фотографиями</button>
+      <div class="actions">
+        <button type="button" id="publishButton">Опубликовать с фотографиями</button>
+        <button type="button" id="connectConnectorButton" class="secondary">Подключить CosplayConnector</button>
+      </div>
+      <p class="muted">Для Connector выберите ровно одно сообщество. После явного подтверждения персональный токен текущего пользователя VK будет передан Cosplay Planner и сохранён в зашифрованном виде для отложенных публикаций бота.</p>
+    </div>
+    <div id="connectorBinding" hidden>
+      <p id="connectorStatus" class="success"></p>
+      <button type="button" id="disconnectConnectorButton" class="secondary">Удалить старую привязку</button>
     </div>
     <p id="status" class="status muted">Инициализация приложения…</p>
   </section>
@@ -61,12 +69,24 @@
   const accessButton = document.getElementById("accessButton");
   const reloadButton = document.getElementById("reloadButton");
   const publishButton = document.getElementById("publishButton");
+  const connectConnectorButton = document.getElementById("connectConnectorButton");
+  const disconnectConnectorButton = document.getElementById("disconnectConnectorButton");
+  const connectorBinding = document.getElementById("connectorBinding");
+  const connectorStatus = document.getElementById("connectorStatus");
   const workspace = document.getElementById("workspace");
   const postSelect = document.getElementById("postSelect");
   const groupsBox = document.getElementById("groups");
   const statusBox = document.getElementById("status");
   let accessToken = "";
   let posts = [];
+
+  async function loadConnectorStatus() {
+    const data = await backend("/api/vk-mini-app/connector/status", {});
+    connectorBinding.hidden = !data.has_binding;
+    connectorStatus.textContent = data.connected
+      ? `CosplayConnector привязан к «${data.group?.title || data.group?.group_id || "сообществу"}».`
+      : "Найдена старая привязка. Удалите её или подключите CosplayConnector заново.";
+  }
 
   function setStatus(message, kind = "muted") {
     statusBox.textContent = message;
@@ -143,6 +163,41 @@
       accessButton.disabled = false;
     }
   }
+  async function connectConnector() {
+    const selected = [...groupsBox.querySelectorAll("input:checked")];
+    if (selected.length !== 1) return setStatus("Для CosplayConnector выберите ровно одно сообщество.", "error");
+    connectConnectorButton.disabled = true;
+    try {
+      setStatus("VK запрашивает персональный токен текущего пользователя…");
+      const auth = await vkBridge.send("VKWebAppGetAuthToken", {app_id: APP_ID, scope: "groups,wall,photos"});
+      const connectorToken = auth.access_token || "";
+      if (!connectorToken) throw new Error("VK не выдал пользовательский токен.");
+      const data = await backend("/api/vk-mini-app/connector/connect", {
+        access_token: connectorToken,
+        group_id: Number(selected[0].value)
+      });
+      accessToken = connectorToken;
+      setStatus(`CosplayConnector подключён к «${data.group?.title || selected[0].dataset.title}».`, "success");
+      await loadConnectorStatus();
+    } catch (error) {
+      setStatus(errorText(error, "Не удалось подключить CosplayConnector."), "error");
+    } finally {
+      connectConnectorButton.disabled = false;
+    }
+  }
+  async function disconnectConnector() {
+    if (!window.confirm("Удалить сохранённый токен и остановить автоперенос в VK?")) return;
+    disconnectConnectorButton.disabled = true;
+    try {
+      await backend("/api/vk-mini-app/connector/disconnect", {});
+      connectorBinding.hidden = true;
+      setStatus("Старая привязка, сохранённый токен и автоперенос удалены.", "success");
+    } catch (error) {
+      setStatus(errorText(error, "Не удалось удалить привязку."), "error");
+    } finally {
+      disconnectConnectorButton.disabled = false;
+    }
+  }
   async function uploadPhoto(post, index, groupId) {
     const server = await vkMethod("photos.getWallUploadServer", {group_id: groupId});
     if (!server.upload_url) throw new Error("VK не вернул сервер загрузки фотографии.");
@@ -211,8 +266,13 @@
   accessButton.addEventListener("click", requestAccess);
   reloadButton.addEventListener("click", loadData);
   publishButton.addEventListener("click", publish);
+  connectConnectorButton.addEventListener("click", connectConnector);
+  disconnectConnectorButton.addEventListener("click", disconnectConnector);
   vkBridge.send("VKWebAppInit")
-    .then(() => setStatus("Приложение готово. Нажмите «Предоставить доступ»."))
+    .then(async () => {
+      setStatus("Приложение готово. Нажмите «Предоставить доступ VK».");
+      try { await loadConnectorStatus(); } catch (error) { setStatus(errorText(error, "Не удалось проверить привязку."), "error"); }
+    })
     .catch(error => setStatus(errorText(error, "VK Mini App не инициализировано."), "error"));
 })();
 </script>

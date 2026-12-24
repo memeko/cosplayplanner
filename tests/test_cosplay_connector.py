@@ -14,11 +14,11 @@ class CosplayConnectorTests(unittest.TestCase):
         with main.cosplay_connector_media_lock:
             main.cosplay_connector_media_groups.clear()
 
-    def test_vk_connect_instructions_reuse_planner_settings(self) -> None:
+    def test_vk_connect_instructions_request_personal_token(self) -> None:
         text = main.cosplay_connector_vk_connect_instructions()
-        self.assertIn("уже подключены в контент-плане", text)
+        self.assertIn("персональный", text)
         self.assertIn("app54760695", text)
-        self.assertIn("Отправлять токен в Telegram больше не нужно", text)
+        self.assertIn("Токен отправлять в Telegram не нужно", text)
         self.assertIn("повторите /vk_connect", text)
 
     def test_help_exposes_manual_vk_retry_button(self) -> None:
@@ -26,25 +26,21 @@ class CosplayConnectorTests(unittest.TestCase):
         self.assertIn("/send_vk", help_text)
         self.assertIn("повторно отправить пост Telegram в VK", help_text)
 
-    def test_connector_reuses_working_group_from_cospi_settings(self) -> None:
-        groups = [
-            {"group_id": "10", "owner_id": "-10", "title": "Без токена", "api_token": ""},
-            {"group_id": "20", "owner_id": "-20", "title": "Рабочая группа", "api_token": "secret"},
-        ]
+    def test_connector_requires_explicit_mini_app_binding(self) -> None:
         with (
-            patch.object(main, "get_secret_user_option_value", return_value=""),
-            patch.object(main, "get_content_vk_groups", return_value=groups),
+            patch.object(main, "get_user_option_value", return_value='{"group_id":"20"}') as group,
+            patch.object(main, "get_secret_user_option_value", return_value="secret"),
         ):
-            available = main.cosplay_connector_available_vk_groups(object(), 42)
-        self.assertEqual([item["group_id"] for item in available], ["20"])
-
-        selected_json = '{"group_id":"20","title":"Рабочая группа"}'
-        with (
-            patch.object(main, "get_user_option_value", return_value=selected_json),
-            patch.object(main, "cosplay_connector_available_vk_groups", return_value=available),
-        ):
+            self.assertEqual(main.cosplay_connector_selected_vk_group(object(), 42), {})
+            group.return_value = '{"group_id":"20","vk_user_id":"123"}'
             selected = main.cosplay_connector_selected_vk_group(object(), 42)
         self.assertEqual(selected["api_token"], "secret")
+
+    def test_connector_rejects_token_from_another_vk_user(self) -> None:
+        with patch.object(main, "vk_content_api_call", return_value=[{"id": 99}]) as api:
+            with self.assertRaisesRegex(RuntimeError, "другому пользователю"):
+                main.validate_vk_connector_user_token("token", expected_vk_user_id="42", group_id=20)
+        api.assert_called_once_with("token", "users.get")
 
     def test_stop_tags_are_normalized_and_matched_exactly(self) -> None:
         tags = main.normalize_cosplay_connector_stop_tags("novk, #Личное  novk invalid/tag")
@@ -72,12 +68,14 @@ class CosplayConnectorTests(unittest.TestCase):
 
     def test_vk_pull_read_token_never_falls_back_to_group_token(self) -> None:
         with (
+            patch.object(main, "cosplay_connector_selected_vk_group", return_value={}),
             patch.object(main, "get_secret_user_option_value", return_value=""),
             patch.object(main, "CONTENT_VK_SERVICE_TOKEN", ""),
             patch.object(main, "VK_API_TOKEN", "server-read-token"),
         ):
             self.assertEqual(main.cosplay_connector_vk_read_token(object(), 42), "server-read-token")
         with (
+            patch.object(main, "cosplay_connector_selected_vk_group", return_value={}),
             patch.object(main, "get_secret_user_option_value", return_value=""),
             patch.object(main, "CONTENT_VK_SERVICE_TOKEN", ""),
             patch.object(main, "VK_API_TOKEN", ""),
