@@ -38,9 +38,15 @@ class CosplayConnectorTests(unittest.TestCase):
 
     def test_connector_rejects_token_from_another_vk_user(self) -> None:
         with patch.object(main, "vk_content_api_call", return_value=[{"id": 99}]) as api:
-            with self.assertRaisesRegex(RuntimeError, "другому пользователю"):
+            with self.assertRaisesRegex(RuntimeError, "ID токена: 99.*«Коспи»: 42"):
                 main.validate_vk_connector_user_token("token", expected_vk_user_id="42", group_id=20)
         api.assert_called_once_with("token", "users.get")
+
+    def test_connector_distinguishes_missing_token_owner_from_mismatched_user(self) -> None:
+        for response in ([], [{}], [{"id": -20}]):
+            with self.subTest(response=response), patch.object(main, "vk_content_api_call", return_value=response):
+                with self.assertRaisesRegex(RuntimeError, "VK не вернул ID владельца токена"):
+                    main.validate_vk_connector_user_token("token", expected_vk_user_id="42", group_id=20)
 
     def test_stop_tags_are_normalized_and_matched_exactly(self) -> None:
         tags = main.normalize_cosplay_connector_stop_tags("novk, #Личное  novk invalid/tag")

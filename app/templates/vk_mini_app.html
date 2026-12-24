@@ -51,7 +51,9 @@
       <div class="actions">
         <button type="button" id="publishButton">Опубликовать с фотографиями</button>
       </div>
-      <label for="connectorToken">Пользовательский токен VK для CosplayConnector</label>
+      <p>Для подключения CosplayConnector выберите одно сообщество выше.</p>
+      <button type="button" id="connectorOAuthButton">Войти через VK</button>
+      <label for="connectorToken">Пользовательский токен VK для ручного подключения</label>
       <input type="password" id="connectorToken" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="connectorTokenHint">
       <p class="muted" id="connectorTokenHint">Выберите ровно одно сообщество выше и вставьте токен своего аккаунта VK, который допускает запросы с сервера. Токен хранится в зашифрованном виде.</p>
       <button type="button" id="connectConnectorButton" class="secondary">Подключить CosplayConnector</button>
@@ -72,6 +74,7 @@
   const reloadButton = document.getElementById("reloadButton");
   const publishButton = document.getElementById("publishButton");
   const connectConnectorButton = document.getElementById("connectConnectorButton");
+  const connectorOAuthButton = document.getElementById("connectorOAuthButton");
   const connectorTokenInput = document.getElementById("connectorToken");
   const disconnectConnectorButton = document.getElementById("disconnectConnectorButton");
   const connectorBinding = document.getElementById("connectorBinding");
@@ -164,6 +167,24 @@
     } catch (error) {
       setStatus(errorText(error, "Не удалось получить доступ VK."), "error");
       accessButton.disabled = false;
+    }
+  }
+  async function startConnectorOAuth() {
+    const selected = [...groupsBox.querySelectorAll("input:checked")];
+    if (selected.length !== 1) return setStatus("Для CosplayConnector выберите ровно одно сообщество.", "error");
+    const popup = window.open("about:blank", "_blank");
+    if (!popup) return setStatus("Разрешите открытие новой вкладки для входа через VK.", "error");
+    popup.opener = null;
+    connectorOAuthButton.disabled = true;
+    try {
+      const data = await backend("/api/vk-mini-app/connector/oauth/start", {group_id: selected[0].value});
+      popup.location.replace(data.url);
+      setStatus("Завершите вход во вкладке VK и вернитесь в «Коспи» по ссылке на странице результата.");
+    } catch (error) {
+      popup.close();
+      setStatus(errorText(error, "Не удалось начать вход через VK."), "error");
+    } finally {
+      connectorOAuthButton.disabled = false;
     }
   }
   async function connectConnector() {
@@ -274,6 +295,7 @@
   reloadButton.addEventListener("click", loadData);
   publishButton.addEventListener("click", publish);
   connectConnectorButton.addEventListener("click", connectConnector);
+  connectorOAuthButton.addEventListener("click", startConnectorOAuth);
   disconnectConnectorButton.addEventListener("click", disconnectConnector);
   vkBridge.send("VKWebAppInit")
     .then(async () => {

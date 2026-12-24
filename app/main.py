@@ -652,6 +652,7 @@ CONNECTOR_TELEGRAM_USER_GROUP = "connector_telegram_user_id"
 CONNECTOR_TELEGRAM_CHANNEL_GROUP = "connector_telegram_channel"
 CONNECTOR_VK_TOKEN_GROUP = "connector_vk_user_token"
 CONNECTOR_VK_GROUP_GROUP = "connector_vk_group"
+CONNECTOR_VK_OAUTH_PENDING = "connector_vk_oauth_pending"
 CONNECTOR_ENABLED_GROUP = "connector_enabled"
 CONNECTOR_STOP_TAGS_GROUP = "connector_stop_tags"
 CONTENT_VK_SERVICE_TOKEN = str(os.getenv("VK_SERVICE_TOKEN", "")).strip()
@@ -993,6 +994,7 @@ VK_MINI_APP_URL = (
     or f"https://vk.ru/app{VK_MINI_APP_ID}"
 ).strip()
 VK_MINI_APP_SECRET = (os.getenv("VK_MINI_APP_SECRET", "") or "").strip()
+VK_CONNECTOR_REDIRECT_URI = f"{APP_BASE_URL}/vk-mini-app/connector/oauth/callback"
 VK_API_TOKEN = (os.getenv("VK_API_TOKEN", "") or os.getenv("VK_IMPORT_TOKEN", "") or "").strip()
 VK_IMPORT_ENABLED = bool(VK_API_TOKEN) and to_bool(os.getenv("VK_IMPORT_ENABLED", "1"))
 VK_IMPORT_WALL_DOMAIN = (os.getenv("VK_IMPORT_WALL_DOMAIN", "cosplay_teamm") or "cosplay_teamm").strip()
@@ -11209,8 +11211,8 @@ def cosplay_connector_help_text() -> str:
 def cosplay_connector_vk_connect_instructions() -> str:
     return (
         "Откройте VK Mini App «Коспи» (app54760695), нажмите «Предоставить доступ VK», выберите одно "
-        "сообщество, вставьте персональный пользовательский токен VK с правами groups, wall и photos "
-        "и нажмите «Подключить CosplayConnector». Токен отправлять в Telegram не нужно.\n\n"
+        "сообщество и нажмите «Войти через VK». Если у вас уже есть подходящий персональный токен, "
+        "его можно вставить в «Коспи» вручную. Токен отправлять в Telegram не нужно.\n\n"
         "Старая привязка автоматически не используется. Её можно удалить в «Коспи» кнопкой "
         "«Удалить старую привязку». После подключения вернитесь и повторите /vk_connect."
     )
@@ -36334,8 +36336,17 @@ def validate_vk_connector_user_token(
             ) from exc
         raise
     profile = profiles[0] if isinstance(profiles, list) and profiles and isinstance(profiles[0], dict) else {}
-    if str(profile.get("id") or "") != str(expected_vk_user_id):
-        raise RuntimeError("Токен принадлежит другому пользователю VK.")
+    token_user_id = str(profile.get("id") or "").strip()
+    if not re.fullmatch(r"[1-9][0-9]*", token_user_id):
+        raise RuntimeError(
+            "VK не вернул ID владельца токена. Если ключ создан в разделе «Ключи доступа» "
+            "сообщества, это ключ сообщества. Вставьте пользовательский токен аккаунта VK."
+        )
+    if token_user_id != expected_vk_user_id:
+        raise RuntimeError(
+            f"Токен принадлежит другому пользователю VK. ID токена: {token_user_id}. "
+            f"ID аккаунта, открывшего «Коспи»: {expected_vk_user_id}."
+        )
     groups_payload = vk_content_api_call(
         access_token,
         "groups.get",
@@ -36392,11 +36403,101 @@ async def vk_mini_app_connector_connect(request: Request, db: Session = Depends(
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP, str(payload.get("access_token") or ""))
-    set_user_option_value(db, int(user.id), CONNECTOR_VK_GROUP_GROUP, json.dumps(group, ensure_ascii=False))
-    set_user_option_value(db, int(user.id), CONNECTOR_ENABLED_GROUP, "")
-    db.commit()
+    save_vk_connector_binding(db, user.id, str(payload.get("access_token") or ""), group)
     return JSONResponse({"ok": True, "group": group})
+
+
+def save_vk_connector_binding(db: Session, user_id: int, token: str, group: dict[str, str]) -> None:
+    set_secret_user_option_value(db, user_id, CONNECTOR_VK_TOKEN_GROUP, token)
+    set_user_option_value(db, user_id, CONNECTOR_VK_GROUP_GROUP, json.dumps(group, ensure_ascii=False))
+    set_user_option_value(db, user_id, CONNECTOR_ENABLED_GROUP, "")
+    set_user_option_value(db, user_id, CONNECTOR_VK_OAUTH_PENDING, "")
+    db.commit()
+
+
+@app.post("/api/vk-mini-app/connector/oauth/start")
+async def vk_connector_oauth_start(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Некорректный запрос.")
+    user = vk_mini_app_user(db, str(payload.get("launch_params") or ""))
+    if not user_has_premium_status(db, user):
+        raise HTTPException(status_code=403, detail="CosplayConnector доступен только с активным Premium.")
+    group_id = str(payload.get("group_id") or "")
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", group_id):
+        raise HTTPException(status_code=400, detail="Выберите одно сообщество VK.")
+    state = f"{user.id}.{secrets.token_urlsafe(32)}"
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    pending = {
+        "state": state, "verifier": verifier, "group_id": int(group_id),
+        "vk_user_id": user.vk_user_id, "expires": int(time.time()) + 600,
+    }
+    set_secret_user_option_value(db, user.id, CONNECTOR_VK_OAUTH_PENDING, json.dumps(pending))
+    db.commit()
+    params = {
+        "client_id": VK_MINI_APP_ID, "response_type": "code", "redirect_uri": VK_CONNECTOR_REDIRECT_URI,
+        "scope": "groups wall photos", "state": state,
+        "code_challenge": challenge, "code_challenge_method": "S256",
+    }
+    return JSONResponse({"url": f"https://id.vk.ru/authorize?{urlencode(params)}"}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/vk-mini-app/connector/oauth/callback", response_class=HTMLResponse)
+def vk_connector_oauth_callback(
+    state: str = "", code: str = "", device_id: str = "", db: Session = Depends(get_db),
+) -> HTMLResponse:
+    def result(message: str, status: int = 400) -> HTMLResponse:
+        return HTMLResponse(
+            '<meta charset="utf-8"><p>' + html.escape(message)
+            + f'</p><p><a href="{html.escape(VK_MINI_APP_URL, quote=True)}">Вернуться в «Коспи»</a></p>',
+            status_code=status,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+
+    match = re.fullmatch(r"([1-9][0-9]{0,18})\.[A-Za-z0-9_-]{43}", state)
+    if not match:
+        return result("Сеанс входа VK недействителен. Начните подключение заново.")
+    user_id = int(match[1])
+    row = db.execute(select(UserOption).where(
+        UserOption.user_id == user_id, UserOption.group == CONNECTOR_VK_OAUTH_PENDING,
+    )).scalar_one_or_none()
+    if not row:
+        return result("Сеанс входа VK недействителен. Начните подключение заново.")
+    pending = json.loads(decrypt_secret_option_value(row.value) or "{}")
+    if not hmac.compare_digest(pending.get("state", ""), state) or pending.get("expires", 0) <= time.time():
+        return result("Сеанс входа VK недействителен. Начните подключение заново.")
+    consumed = db.execute(delete(UserOption).where(UserOption.id == row.id, UserOption.value == row.value))
+    if consumed.rowcount != 1:
+        return result("Сеанс входа VK уже использован.")
+    db.commit()
+    user = db.get(User, user_id)
+    if not user or user.vk_user_id != pending["vk_user_id"] or not user_has_premium_status(db, user):
+        return result("Аккаунт Cosplay Planner больше не может завершить подключение.", 403)
+    if not code or not device_id:
+        return result("VK не завершил авторизацию. Проверьте разрешённый адрес возврата и доступы приложения.")
+    try:
+        response = requests.post(
+            "https://id.vk.ru/oauth2/auth",
+            data={
+                "grant_type": "authorization_code", "client_id": VK_MINI_APP_ID,
+                "redirect_uri": VK_CONNECTOR_REDIRECT_URI, "code": code, "device_id": device_id,
+                "state": state, "code_verifier": pending["verifier"],
+            },
+            timeout=max(10, HTTP_TIMEOUT_SECONDS * 2), allow_redirects=False,
+        )
+        exchange = response.json()
+    except (requests.RequestException, ValueError):
+        return result("Не удалось обменять код авторизации VK.", 502)
+    token = str(exchange.get("access_token") or "") if isinstance(exchange, dict) else ""
+    if response.status_code != 200 or not token or exchange.get("state") != state:
+        return result("VK не выдал токен. Проверьте настройки OAuth приложения «Коспи».")
+    try:
+        group = validate_vk_connector_user_token(token, expected_vk_user_id=user.vk_user_id, group_id=pending["group_id"])
+    except RuntimeError as exc:
+        return result(f"VK выдал токен, но он не прошёл проверку CosplayConnector. {exc}")
+    save_vk_connector_binding(db, user_id, token, group)
+    return result(f"CosplayConnector подключён к «{group['title']}». Для автопереноса используйте /enable в боте.", 200)
 
 
 @app.post("/api/vk-mini-app/connector/disconnect")
@@ -36406,6 +36507,7 @@ async def vk_mini_app_connector_disconnect(request: Request, db: Session = Depen
     set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP, "")
     set_user_option_value(db, int(user.id), CONNECTOR_VK_GROUP_GROUP, "")
     set_user_option_value(db, int(user.id), CONNECTOR_ENABLED_GROUP, "")
+    set_user_option_value(db, int(user.id), CONNECTOR_VK_OAUTH_PENDING, "")
     db.commit()
     return JSONResponse({"ok": True})
 
