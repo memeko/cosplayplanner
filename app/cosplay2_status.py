@@ -43,8 +43,14 @@ def _event_url(event: dict[str, Any]) -> str:
         if not value:
             continue
         if value.startswith("//"):
-            return f"https:{value}".rstrip("/")
+            value = f"https:{value}"
         if value.startswith(("http://", "https://")):
+            parsed = urlparse(value)
+            hostname = str(parsed.hostname or "").lower()
+            if hostname.endswith(".ru") and hostname != "cosplay2.ru" and not hostname.endswith(".cosplay2.ru"):
+                hostname = f"{hostname[:-3]}.cosplay2.ru"
+                port = f":{parsed.port}" if parsed.port else ""
+                value = parsed._replace(netloc=f"{hostname}{port}").geturl()
             return value.rstrip("/")
     return ""
 
