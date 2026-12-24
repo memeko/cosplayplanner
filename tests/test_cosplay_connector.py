@@ -136,71 +136,35 @@ class CosplayConnectorTests(unittest.TestCase):
         self.assertEqual(attachments[0], "photo-large-0")
         self.assertEqual(attachments[-1], "photo-large-9")
 
-    def test_photo_upload_falls_back_to_cospi_document_flow_on_group_auth_error(self) -> None:
+    def test_photo_upload_preserves_vk_method_error(self) -> None:
+        message = "VK API (photos.getWallUploadServer) [код 27]: Group authorization failed"
         with (
-            patch.object(
-                main,
-                "vk_content_api_call",
-                side_effect=RuntimeError(
-                    "VK API (photos.getWallUploadServer) [код 27]: Group authorization failed"
-                ),
-            ),
-            patch.object(
-                main,
-                "cosplay_connector_download_file",
-                return_value=("photo.jpg", b"image", "image/jpeg"),
-            ),
-            patch.object(
-                main,
-                "upload_content_binary_to_vk_document",
-                return_value="doc-1_2",
-            ) as fallback,
+            patch.object(main, "vk_content_api_call", side_effect=RuntimeError(message)) as api,
+            patch.object(main, "cosplay_connector_download_file", return_value=("photo.jpg", b"image", "image/jpeg")),
         ):
-            attachment = main.cosplay_connector_upload_vk_photo("group-token", "123", "tg-file")
-        self.assertEqual(attachment, "doc-1_2")
-        fallback.assert_called_once_with(
-            "group-token",
-            "123",
-            "photo.jpg",
-            b"image",
-            "image/jpeg",
-        )
+            with self.assertRaisesRegex(RuntimeError, "Group authorization failed"):
+                main.cosplay_connector_upload_vk_photo("bound-token", "123", "tg-file")
+        api.assert_called_once_with("bound-token", "photos.getWallUploadServer", {"group_id": "123"})
 
-    def test_photo_upload_uses_secondary_user_token_after_group_token_denied(self) -> None:
-        class UploadResponse:
-            ok = True
-            status_code = 200
-            content = b"{}"
+    def test_photo_upload_uses_bound_token_for_both_methods(self) -> None:
+        from unittest.mock import Mock
 
-            @staticmethod
-            def json():
-                return {"server": 1, "photo": "payload", "hash": "hash"}
-
-        def api_call(token, method, _params):
-            if token == "group-token" and method == "photos.getWallUploadServer":
-                raise RuntimeError("VK API [код 27]: Group authorization failed")
-            if token == "user-token" and method == "photos.getWallUploadServer":
-                return {"upload_url": "https://upload.test"}
-            if token == "user-token" and method == "photos.saveWallPhoto":
-                return [{"owner_id": -123, "id": 77}]
-            raise AssertionError((token, method))
-
+        response = Mock(ok=True)
+        response.json.return_value = {"server": 1, "photo": ["image"], "hash": "hash"}
         with (
-            patch.object(main, "vk_content_api_call", side_effect=api_call),
-            patch.object(
-                main,
-                "cosplay_connector_download_file",
-                return_value=("photo.jpg", b"image", "image/jpeg"),
-            ),
-            patch.object(main.requests, "post", return_value=UploadResponse()),
+            patch.object(main, "vk_content_api_call", side_effect=[
+                {"upload_url": "https://upload.test"},
+                [{"owner_id": -123, "id": 77, "access_key": "key"}],
+            ]) as api,
+            patch.object(main, "cosplay_connector_download_file", return_value=("photo.jpg", b"image", "image/jpeg")),
+            patch.object(main.requests, "post", return_value=response),
         ):
-            attachment = main.cosplay_connector_upload_vk_photo(
-                "group-token",
-                "123",
-                "tg-file",
-                media_token="user-token",
-            )
-        self.assertEqual(attachment, "photo-123_77")
+            attachment = main.cosplay_connector_upload_vk_photo("bound-token", "123", "tg-file")
+        self.assertEqual(attachment, "photo-123_77_key")
+        self.assertEqual([call.args[:2] for call in api.call_args_list], [
+            ("bound-token", "photos.getWallUploadServer"), ("bound-token", "photos.saveWallPhoto"),
+        ])
+        self.assertEqual(api.call_args.args[2]["photo"], '["image"]')
 
     def test_media_group_is_flushed_as_one_post(self) -> None:
         update_one = {

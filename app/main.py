@@ -12044,74 +12044,39 @@ def cosplay_connector_download_file(file_id: str) -> tuple[str, bytes, str]:
     return filename, response.content, media_type
 
 
-def cosplay_connector_upload_vk_photo(
-    token: str,
-    group_id: str,
-    file_id: str,
-    *,
-    media_token: str = "",
-) -> str:
+def cosplay_connector_upload_vk_photo(token: str, group_id: str, file_id: str) -> str:
     filename, content, media_type = cosplay_connector_download_file(file_id)
-    candidate_tokens: list[str] = []
-    for candidate in (token, media_token):
-        normalized = str(candidate or "").strip()
-        if normalized and normalized not in candidate_tokens:
-            candidate_tokens.append(normalized)
-
-    for candidate_token in candidate_tokens:
-        try:
-            server = vk_content_api_call(
-                candidate_token,
-                "photos.getWallUploadServer",
-                {"group_id": group_id},
-            )
-            upload_url = str(server.get("upload_url") or "") if isinstance(server, dict) else ""
-            if not upload_url:
-                raise RuntimeError("VK не вернул сервер загрузки фотографии.")
-            upload_response = requests.post(
-                upload_url,
-                files={"photo": (filename, content, media_type)},
-                timeout=max(30, HTTP_TIMEOUT_SECONDS * 6),
-            )
-            if not upload_response.ok:
-                raise RuntimeError(f"Сервер загрузки фото VK вернул HTTP {upload_response.status_code}.")
-            upload_payload = upload_response.json() if upload_response.content else {}
-            saved = vk_content_api_call(
-                candidate_token,
-                "photos.saveWallPhoto",
-                {
-                    "group_id": group_id,
-                    "server": upload_payload.get("server"),
-                    "photo": upload_payload.get("photo"),
-                    "hash": upload_payload.get("hash"),
-                },
-            )
-            photo = saved[0] if isinstance(saved, list) and saved and isinstance(saved[0], dict) else {}
-            owner_id = str(photo.get("owner_id") or "").strip()
-            photo_id = str(photo.get("id") or "").strip()
-            if not owner_id or not photo_id:
-                raise RuntimeError("VK не вернул сохранённую фотографию.")
-            return f"photo{owner_id}_{photo_id}"
-        except (RuntimeError, requests.RequestException, ValueError):
-            continue
-
-    for candidate_token in candidate_tokens:
-        try:
-            return upload_content_binary_to_vk_document(
-                candidate_token,
-                group_id,
-                filename,
-                content,
-                media_type,
-            )
-        except RuntimeError:
-            continue
-
-    raise RuntimeError(
-        "VK не разрешил загрузить изображение ни как фото, ни как документ. В сообществе включите раздел "
-        "«Документы», затем в «Коспи» замените ключ сообщества на ключ с правами «Стена» и «Документы». "
-        "Если настроен отдельный пользовательский ключ чтения, его владелец должен быть редактором или администратором сообщества."
-    )
+    server = vk_content_api_call(token, "photos.getWallUploadServer", {"group_id": group_id})
+    upload_url = server.get("upload_url") if isinstance(server, dict) else None
+    if not upload_url:
+        raise RuntimeError("photos.getWallUploadServer: VK не вернул адрес загрузки фото.")
+    try:
+        response = requests.post(
+            upload_url, files={"photo": (filename, content, media_type)},
+            timeout=max(30, HTTP_TIMEOUT_SECONDS * 6),
+        )
+    except requests.RequestException as exc:
+        raise RuntimeError("Не удалось отправить файл на сервер загрузки фото VK.") from exc
+    if not response.ok:
+        raise RuntimeError(f"Сервер загрузки фото VK вернул HTTP {response.status_code}.")
+    try:
+        uploaded = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Сервер загрузки фото VK вернул некорректный JSON.") from exc
+    if not isinstance(uploaded, dict) or not uploaded.get("photo") or not uploaded.get("hash") or uploaded.get("server") is None:
+        raise RuntimeError("Сервер загрузки фото VK не вернул данные для photos.saveWallPhoto.")
+    photo_data = uploaded["photo"]
+    saved = vk_content_api_call(token, "photos.saveWallPhoto", {
+        "group_id": group_id,
+        "server": uploaded["server"],
+        "photo": photo_data if isinstance(photo_data, str) else json.dumps(photo_data),
+        "hash": uploaded["hash"],
+    })
+    photo = saved[0] if isinstance(saved, list) and saved else saved
+    if not isinstance(photo, dict) or not photo.get("owner_id") or not photo.get("id"):
+        raise RuntimeError("photos.saveWallPhoto: VK не вернул сохранённую фотографию.")
+    attachment = f"photo{photo['owner_id']}_{photo['id']}"
+    return f"{attachment}_{photo['access_key']}" if photo.get("access_key") else attachment
 
 
 def cosplay_connector_upload_vk_video(
@@ -12196,7 +12161,6 @@ def cosplay_connector_vk_attachments(
                 token,
                 group_id,
                 str(best_photo.get("file_id") or ""),
-                media_token=media_token,
             )
         )
     video = channel_post.get("video") if isinstance(channel_post.get("video"), dict) else None
@@ -12221,7 +12185,6 @@ def cosplay_connector_publish_for_user(
             return False
         group = cosplay_connector_selected_vk_group(db, user_id)
         token = str(group.get("api_token") or "").strip()
-        media_token = cosplay_connector_vk_read_token(db, user_id)
         target_chat_id = notification_chat_id or get_user_option_value(db, user_id, CONNECTOR_TELEGRAM_USER_GROUP)
         if not token or not group.get("group_id"):
             if target_chat_id:
@@ -12233,7 +12196,6 @@ def cosplay_connector_publish_for_user(
                 token,
                 str(group["group_id"]),
                 post_payload,
-                media_token=media_token,
             )
             wall_params: dict[str, Any] = {
                 "owner_id": f"-{group['group_id']}",
