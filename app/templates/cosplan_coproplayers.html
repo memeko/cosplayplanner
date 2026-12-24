@@ -55,8 +55,10 @@
       <button type="submit" class="btn btn-accent btn-small">Добавить</button>
     </form>
     {% endif %}
+    {% for label, cards in column.groups %}
+    <h3 class="coproplayer-group-heading">{{ label }}</h3>
     <ul class="coproplayer-card-list">
-      {% for card in column.cards %}
+      {% for card in cards %}
       <li class="coproplayer-project-row {% if card.is_quick_draft %}quick-draft-row{% endif %} {% if card.is_completed %}coproplayer-project-completed{% endif %} {% if current_status == 'hidden' %}coproplayer-project-hidden{% endif %}">
         <a class="coproplayer-project-link" href="/cosplan/{{ card.id }}">
           <strong>{{ card.character_name }}</strong>
@@ -82,12 +84,15 @@
           </button>
         </form>
       </li>
-      {% else %}
+      {% endfor %}
+    </ul>
+    {% else %}
+    <ul class="coproplayer-card-list">
       <li class="coproplayer-empty">
         <strong>Планов пока нет</strong>
       </li>
-      {% endfor %}
     </ul>
+    {% endfor %}
   </section>
   {% endfor %}
 </div>

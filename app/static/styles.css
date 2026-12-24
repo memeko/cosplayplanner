@@ -6564,6 +6564,7 @@ html[data-theme="dark"] .site-footnote { border-color:rgba(184,200,255,.14); bac
 .coproplayer-quick-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-bottom: 8px; }
 .coproplayer-quick-form input { min-width: 0; }
 .coproplayer-quick-form input, .coproplayer-quick-form .btn { min-height: 34px; padding-block: 6px; }
+.coproplayer-group-heading { margin: 0; padding: .6rem .85rem; font-size: .9rem; color: var(--muted); }
 .coproplayer-card-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid rgba(184, 200, 255, .55); }
 .coproplayer-project-row,
 .coproplayer-empty {

@@ -26681,6 +26681,7 @@ def cosplan_coproplayers(
     alias_to_username, users_by_username, _ = build_user_alias_lookup(db)
     columns: dict[str, dict[str, Any]] = {}
     own_username = normalize_username(user.username).casefold()
+    usernames_by_id = {person.id: person.username for person in users_by_username.values()}
 
     def ensure_column(raw_value: str) -> dict[str, Any] | None:
         normalized = normalize_username(raw_value)
@@ -26711,6 +26712,12 @@ def cosplan_coproplayers(
             for item in as_list(card.project_characters_json)
             if isinstance(item, dict)
         )
+        if card.is_shared_copy:
+            author = usernames_by_id.get(card.shared_from_user_id)
+            if card.plan_type != "project":
+                card_people = [author] if author else []
+            elif author:
+                card_people.append(author)
         seen_card_columns: set[str] = set()
         for raw_person in card_people:
             column = ensure_column(str(raw_person))
@@ -26744,6 +26751,15 @@ def cosplan_coproplayers(
             searchable.extend([card.character_name or "", card.fandom or ""])
         if needle and not any(needle in value.casefold() for value in searchable if value):
             continue
+        groups = {"Делаю я": [], "Делает мне": [], "Проекты": []}
+        for card in column["cards"]:
+            if card.plan_type == "project":
+                groups["Проекты"].append(card)
+            elif card.is_shared_copy:
+                groups["Делает мне"].append(card)
+            else:
+                groups["Делаю я"].append(card)
+        column["groups"] = [(label, cards) for label, cards in groups.items() if cards]
         visible_columns.append(column)
     visible_columns.sort(key=lambda item: item["label"].casefold())
     per_page = 8
