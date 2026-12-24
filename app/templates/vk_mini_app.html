@@ -13,7 +13,7 @@
     h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 42px); }
     p { line-height: 1.5; }
     label { display: block; margin-top: 18px; font-weight: 650; }
-    select { width: 100%; margin-top: 7px; padding: 12px; border: 1px solid #9fcfe4; border-radius: 12px; background: white; color: #16354a; font-size: 16px; }
+    select, input[type="password"] { box-sizing: border-box; width: 100%; margin-top: 7px; padding: 12px; border: 1px solid #9fcfe4; border-radius: 12px; background: white; color: #16354a; font-size: 16px; }
     .groups { margin: 8px 0 20px; display: grid; gap: 8px; }
     .group { display: flex; gap: 10px; align-items: center; margin: 0; padding: 11px; border: 1px solid #c8e3ee; border-radius: 12px; font-weight: 500; }
     button { border: 0; border-radius: 12px; padding: 13px 18px; background: #2787f5; color: white; font-size: 16px; font-weight: 700; cursor: pointer; }
@@ -27,7 +27,7 @@
     @media (prefers-color-scheme: dark) {
       body { background: #111b22; color: #e9f7ff; }
       .card { background: #182832; border-color: #31596d; }
-      select { background: #12212a; color: #e9f7ff; border-color: #31596d; }
+      select, input[type="password"] { background: #12212a; color: #e9f7ff; border-color: #31596d; }
       .group { border-color: #31596d; }
       .muted { color: #a9c3d1; }
       .secondary { background: #294653; color: #e9f7ff; }
@@ -50,9 +50,11 @@
       <div id="groups" class="groups"></div>
       <div class="actions">
         <button type="button" id="publishButton">Опубликовать с фотографиями</button>
-        <button type="button" id="connectConnectorButton" class="secondary">Подключить CosplayConnector</button>
       </div>
-      <p class="muted">Для Connector выберите ровно одно сообщество. После явного подтверждения персональный токен текущего пользователя VK будет передан Cosplay Planner и сохранён в зашифрованном виде для отложенных публикаций бота.</p>
+      <label for="connectorToken">Пользовательский токен VK для CosplayConnector</label>
+      <input type="password" id="connectorToken" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="connectorTokenHint">
+      <p class="muted" id="connectorTokenHint">Выберите ровно одно сообщество выше и вставьте токен своего аккаунта VK, который допускает запросы с сервера. Токен хранится в зашифрованном виде.</p>
+      <button type="button" id="connectConnectorButton" class="secondary">Подключить CosplayConnector</button>
     </div>
     <div id="connectorBinding" hidden>
       <p id="connectorStatus" class="success"></p>
@@ -70,6 +72,7 @@
   const reloadButton = document.getElementById("reloadButton");
   const publishButton = document.getElementById("publishButton");
   const connectConnectorButton = document.getElementById("connectConnectorButton");
+  const connectorTokenInput = document.getElementById("connectorToken");
   const disconnectConnectorButton = document.getElementById("disconnectConnectorButton");
   const connectorBinding = document.getElementById("connectorBinding");
   const connectorStatus = document.getElementById("connectorStatus");
@@ -166,22 +169,26 @@
   async function connectConnector() {
     const selected = [...groupsBox.querySelectorAll("input:checked")];
     if (selected.length !== 1) return setStatus("Для CosplayConnector выберите ровно одно сообщество.", "error");
+    const connectorToken = connectorTokenInput.value.trim();
+    if (!connectorToken) {
+      connectorTokenInput.focus();
+      return setStatus("Вставьте пользовательский токен VK.", "error");
+    }
     connectConnectorButton.disabled = true;
+    connectorTokenInput.disabled = true;
     try {
-      setStatus("VK запрашивает персональный токен текущего пользователя…");
-      const auth = await vkBridge.send("VKWebAppGetAuthToken", {app_id: APP_ID, scope: "groups,wall,photos"});
-      const connectorToken = auth.access_token || "";
-      if (!connectorToken) throw new Error("VK не выдал пользовательский токен.");
+      setStatus("Проверяю токен и доступ к сообществу…");
       const data = await backend("/api/vk-mini-app/connector/connect", {
         access_token: connectorToken,
         group_id: Number(selected[0].value)
       });
-      accessToken = connectorToken;
+      connectorTokenInput.value = "";
       setStatus(`CosplayConnector подключён к «${data.group?.title || selected[0].dataset.title}».`, "success");
       await loadConnectorStatus();
     } catch (error) {
       setStatus(errorText(error, "Не удалось подключить CosplayConnector."), "error");
     } finally {
+      connectorTokenInput.disabled = false;
       connectConnectorButton.disabled = false;
     }
   }

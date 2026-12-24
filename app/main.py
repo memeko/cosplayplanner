@@ -11209,8 +11209,8 @@ def cosplay_connector_help_text() -> str:
 def cosplay_connector_vk_connect_instructions() -> str:
     return (
         "Откройте VK Mini App «Коспи» (app54760695), нажмите «Предоставить доступ VK», выберите одно "
-        "сообщество и отдельно нажмите «Подключить CosplayConnector». Мини-приложение запросит у VK персональный "
-        "пользовательский токен с правами groups, wall и photos. Токен отправлять в Telegram не нужно.\n\n"
+        "сообщество, вставьте персональный пользовательский токен VK с правами groups, wall и photos "
+        "и нажмите «Подключить CosplayConnector». Токен отправлять в Telegram не нужно.\n\n"
         "Старая привязка автоматически не используется. Её можно удалить в «Коспи» кнопкой "
         "«Удалить старую привязку». После подключения вернитесь и повторите /vk_connect."
     )
@@ -36324,7 +36324,15 @@ def validate_vk_connector_user_token(
     access_token = str(token or "").strip()
     if not access_token:
         raise RuntimeError("VK не выдал пользовательский токен.")
-    profiles = vk_content_api_call(access_token, "users.get")
+    try:
+        profiles = vk_content_api_call(access_token, "users.get")
+    except RuntimeError as exc:
+        if "another ip address" in str(exc).casefold():
+            raise RuntimeError(
+                "VK привязал этот токен к другому IP-адресу. Для CosplayConnector нужен "
+                "пользовательский токен, который допускает запросы с сервера."
+            ) from exc
+        raise
     profile = profiles[0] if isinstance(profiles, list) and profiles and isinstance(profiles[0], dict) else {}
     if str(profile.get("id") or "") != str(expected_vk_user_id):
         raise RuntimeError("Токен принадлежит другому пользователю VK.")
