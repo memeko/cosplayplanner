@@ -651,13 +651,13 @@ CONTENT_VK_READ_TOKEN_GROUP = "content_vk_read_api_token"
 CONNECTOR_TELEGRAM_USER_GROUP = "connector_telegram_user_id"
 CONNECTOR_TELEGRAM_CHANNEL_GROUP = "connector_telegram_channel"
 CONNECTOR_VK_TOKEN_GROUP = "connector_vk_user_token"
+CONNECTOR_VK_REFRESH_GROUP = "connector_vk_refresh_credentials"
 CONNECTOR_VK_GROUP_GROUP = "connector_vk_group"
 CONNECTOR_VK_OAUTH_PENDING = "connector_vk_oauth_pending"
 CONNECTOR_ENABLED_GROUP = "connector_enabled"
 CONNECTOR_STOP_TAGS_GROUP = "connector_stop_tags"
 CONNECTOR_VK_CODE_GROUP = "connector_vk_code_access"
 CONNECTOR_VK_ACCESS_WORD = os.getenv("COSPLAY_CONNECTOR_VK_ACCESS_WORD", "").strip().casefold()
-BOOSTY_API_BASE_URL = str(os.getenv("BOOSTY_API_BASE_URL", "https://api.boosty.to/v1")).strip().rstrip("/")
 CONTENT_VK_SERVICE_TOKEN = str(os.getenv("VK_SERVICE_TOKEN", "")).strip()
 CONTENT_VK_WALL_POST_LIMIT = max(5, min(100, int(os.getenv("CONTENT_VK_WALL_POST_LIMIT", "100"))))
 CONTENT_VK_WALL_SYNC_MAX_PAGES = max(1, min(100, int(os.getenv("CONTENT_VK_WALL_SYNC_MAX_PAGES", "20"))))
@@ -950,9 +950,6 @@ COSPLAY_CONNECTOR_CROSSPOST_DELAY_SECONDS = max(
     300,
     min(3600, int(os.getenv("COSPLAY_CONNECTOR_CROSSPOST_DELAY", "300"))),
 )
-BOOSTY_BLOG_NAME = str(os.getenv("BOOSTY_BLOG_NAME", "")).strip().strip("/")
-BOOSTY_ACCESS_TOKEN = str(os.getenv("BOOSTY_ACCESS_TOKEN", "")).strip()
-BOOSTY_PUBLISHER_IDS = frozenset(os.getenv("BOOSTY_PUBLISHER_IDS", "").replace(",", " ").split())
 TELEGRAM_DISPATCH_LIMIT = max(10, min(200, int(os.getenv("TELEGRAM_DISPATCH_LIMIT", "80"))))
 TELEGRAM_NOTIFICATIONS_BOT_USERNAME = (
     os.getenv("TELEGRAM_BOT_USERNAME", "cosplay_planner_bot") or "cosplay_planner_bot"
@@ -11215,7 +11212,6 @@ def cosplay_connector_help_text() -> str:
         "/vk_access — ввести кодовое слово для публикации в VK\n"
         "/stop_tag — настроить теги, запрещающие авторепост\n"
         "/publish — опубликовать текст, фото, альбом или видео через бота\n"
-        "/publish_boosty — создать отдельный платный пост в Boosty\n"
         "/send_vk — вручную повторно отправить пост Telegram в VK\n"
         "/pull_vk — выбрать одну из пяти последних записей VK и импортировать в Telegram\n"
         "/enable и /disable — включить или остановить перенос\n"
@@ -11223,160 +11219,6 @@ def cosplay_connector_help_text() -> str:
         "/logout — удалить настройки Connector\n\n"
         "Бот публикует на стене сообщества. Новый раздел «Канал VK» пока не имеет публичного API."
     )
-
-
-def boosty_connector_ready() -> bool:
-    return bool(BOOSTY_BLOG_NAME and BOOSTY_ACCESS_TOKEN)
-
-
-def boosty_connector_can_publish(chat_id: str, telegram_user_id: str) -> bool:
-    if telegram_user_id not in BOOSTY_PUBLISHER_IDS:
-        cosplay_connector_send(chat_id, "Публикация в этот блог Boosty доступна его авторам.")
-        return False
-    return bool(cosplay_connector_require_premium(chat_id, telegram_user_id))
-
-
-def boosty_connector_request(
-    method: str,
-    path: str,
-    *,
-    data: dict[str, Any] | None = None,
-    files: dict[str, Any] | None = None,
-    params: dict[str, Any] | None = None,
-) -> Any:
-    if not boosty_connector_ready():
-        raise RuntimeError("Boosty не настроен на сервере")
-    response = requests.request(
-        method,
-        f"{BOOSTY_API_BASE_URL}/{path.lstrip('/')}",
-        headers={
-            "Authorization": f"Bearer {BOOSTY_ACCESS_TOKEN}",
-            "User-Agent": "CosplayConnector/1.0",
-            "X-App": "web",
-            "X-Currency": "RUB",
-            "X-Locale": "ru_RU",
-        },
-        data=data,
-        files=files,
-        params=params,
-        timeout=30,
-        allow_redirects=False,
-    )
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    if not 200 <= response.status_code < 300:
-        raise RuntimeError(f"Boosty API: HTTP {response.status_code}")
-    return payload
-
-
-def boosty_connector_subscription_levels() -> list[dict[str, Any]]:
-    payload = boosty_connector_request(
-        "GET",
-        f"blog/{quote(BOOSTY_BLOG_NAME, safe='')}/subscription_level/",
-        params={"show_deleted": "false", "show_free_level": "false"},
-    )
-    rows = payload.get("data") if isinstance(payload, dict) else payload
-    if not isinstance(rows, list):
-        return []
-    return [
-        row for row in rows
-        if isinstance(row, dict)
-        and row.get("id") is not None
-        and not row.get("deleted")
-        and not row.get("isArchived")
-        and int(row.get("price") or 0) > 0
-    ]
-
-
-def boosty_connector_access_menu(chat_id: str) -> None:
-    if not boosty_connector_ready():
-        cosplay_connector_send(chat_id, "Boosty пока не настроен. На сервере нужны BOOSTY_BLOG_NAME и BOOSTY_ACCESS_TOKEN.")
-        return
-    try:
-        levels = boosty_connector_subscription_levels()
-    except (RuntimeError, requests.RequestException, ValueError) as exc:
-        cosplay_connector_send(chat_id, f"Не удалось получить уровни Boosty: {exc}")
-        return
-    buttons = [
-        [{
-            "text": f"{str(level.get('name') or 'Уровень')[:35]} · {int(level.get('price') or 0)} ₽/мес",
-            "callback_data": f"connector:boosty:level:{level['id']}",
-        }]
-        for level in levels[:12]
-    ]
-    buttons.append([{"text": "Продать пост отдельно", "callback_data": "connector:boosty:sale"}])
-    buttons.append([{"text": "Отмена", "callback_data": "connector:boosty:cancel"}])
-    cosplay_connector_set_state(chat_id, "boosty_access")
-    cosplay_connector_send(chat_id, "Кому будет доступен новый пост Boosty?", reply_markup={"inline_keyboard": buttons})
-
-
-def boosty_connector_upload_photo(message: dict[str, Any]) -> dict[str, Any] | None:
-    photos = message.get("photo") if isinstance(message.get("photo"), list) else []
-    best = max(
-        (item for item in photos if isinstance(item, dict) and item.get("file_id")),
-        key=lambda item: int(item.get("width") or 0) * int(item.get("height") or 0),
-        default=None,
-    )
-    if not best:
-        return None
-    filename, content, content_type = cosplay_connector_download_file(str(best["file_id"]))
-    payload = boosty_connector_request("POST", "upload/", files={"file": (filename, content, content_type)})
-    row = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
-    if not isinstance(row, dict):
-        raise RuntimeError("Boosty не вернул данные загруженного изображения")
-    return row
-
-
-def boosty_connector_publish_message(message: dict[str, Any], access: dict[str, str]) -> str:
-    level_id = int(access.get("level_id") or 0)
-    price = int(access.get("price") or 0)
-    if level_id < 0 or price < 0 or (level_id > 0) == (price > 0):
-        raise RuntimeError("Выберите один платный способ доступа.")
-    if level_id and not any(str(row["id"]) == str(level_id) for row in boosty_connector_subscription_levels()):
-        raise RuntimeError("Этот уровень подписки больше недоступен. Начните заново.")
-    text_value = str(message.get("text") or message.get("caption") or "").strip()
-    photo = boosty_connector_upload_photo(message)
-    if not text_value and not photo:
-        raise RuntimeError("поддерживаются текст и фотография с подписью")
-    title = "Новая публикация"
-    blocks: list[dict[str, Any]] = []
-    if text_value:
-        blocks.append({"type": "text", "content": json.dumps([text_value, "unstyled", []], ensure_ascii=False), "modificator": ""})
-    if photo:
-        photo_url = str(photo.get("url") or photo.get("signed_url") or photo.get("signedUrl") or "").strip()
-        photo_id = str(photo.get("id") or "").strip()
-        blocks.append({"type": "image", "content": photo_id or photo_url, "url": photo_url})
-    blocks.append({"type": "text", "content": "", "modificator": "BLOCK_END"})
-    result = boosty_connector_request(
-        "POST",
-        f"blog/{quote(BOOSTY_BLOG_NAME, safe='')}/post/",
-        data={
-            "title": title,
-            "data": json.dumps(blocks, ensure_ascii=False),
-            "subscription_level_id": str(level_id),
-            "price": str(price),
-            "teaser_data": "[]",
-            "tags": "",
-            "deny_comments": "false",
-            "wait_video": "false",
-            "has_chat": "false",
-            "advertiser_info": "",
-        },
-    )
-    post = result.get("data", {}).get("post") if isinstance(result, dict) and isinstance(result.get("data"), dict) else result
-    post_id = str(post.get("id") or "").strip() if isinstance(post, dict) else ""
-    if not post_id:
-        raise RuntimeError("Boosty не подтвердил создание поста. Проверьте блог перед повторной отправкой.")
-    actual_level = post.get("subscriptionLevel")
-    actual_level_id = str(actual_level.get("id") or "0") if isinstance(actual_level, dict) else "0"
-    if (
-        actual_level_id != access["level_id"]
-        or str(post.get("price")) != access["price"]
-    ):
-        raise RuntimeError("Boosty вернул другие условия доступа. Проверьте опубликованный пост в блоге.")
-    return f"https://boosty.to/{quote(BOOSTY_BLOG_NAME, safe='')}/posts/{quote(post_id, safe='')}"
 
 
 def cosplay_connector_vk_connect_instructions() -> str:
@@ -11918,42 +11760,6 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
             db.commit()
         cosplay_connector_send(chat_id, "Доступ к прямой публикации VK открыт. Используйте /vk_connect и /publish.")
         return
-    if step == "boosty_sale_price" and text_value:
-        if not boosty_connector_can_publish(chat_id, telegram_user_id):
-            cosplay_connector_set_state(chat_id)
-            return
-        price_match = re.fullmatch(r"\s*(\d{1,7})\s*(?:₽|руб\.?|р\.?)?\s*", text_value, flags=re.IGNORECASE)
-        price = int(price_match.group(1)) if price_match else 0
-        if price <= 0:
-            cosplay_connector_send(chat_id, "Укажите положительную целую цену в рублях, например: 300")
-            return
-        cosplay_connector_set_state(chat_id, "boosty_publish", level_id="0", price=str(price))
-        cosplay_connector_send(chat_id, "Отправьте текст или одну фотографию с подписью для платного поста Boosty.")
-        return
-    if step == "boosty_publish":
-        if not boosty_connector_can_publish(chat_id, telegram_user_id):
-            cosplay_connector_set_state(chat_id)
-            return
-        if message.get("media_group_id"):
-            cosplay_connector_send(chat_id, "Альбомы Boosty пока не поддерживаются: отправьте одну фотографию или текст.")
-            return
-        if any(key in message for key in ("forward_origin", "forward_date", "forward_from", "forward_from_chat")) or not (
-            message.get("text") or message.get("photo")
-        ) or text_value.startswith("/"):
-            cosplay_connector_send(chat_id, "Отправьте новый текст или одну фотографию с подписью.")
-            return
-        cosplay_connector_set_state(chat_id)
-        try:
-            post_url = boosty_connector_publish_message(message, state)
-        except requests.RequestException:
-            cosplay_connector_send(chat_id, "Связь с Boosty прервалась. Проверьте блог перед повтором.")
-            return
-        except RuntimeError as exc:
-            cosplay_connector_send(chat_id, f"Не удалось опубликовать в Boosty: {exc}")
-            return
-        cosplay_connector_set_state(chat_id)
-        cosplay_connector_send(chat_id, f"Новый платный пост опубликован в Boosty:\n{post_url}")
-        return
     if step == "channel" and cosplay_connector_bind_channel_from_message(chat_id, telegram_user_id, message):
         return
     if step == "login_username" and text_value:
@@ -12050,9 +11856,6 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                     else "Отправьте одним сообщением текст, фотографию с подписью, альбом или видео. Следующее сообщение будет опубликовано в VK."
                 ),
             )
-    elif lowered == "/publish_boosty":
-        if boosty_connector_can_publish(chat_id, telegram_user_id):
-            boosty_connector_access_menu(chat_id)
     elif lowered == "/pull_vk":
         cosplay_connector_show_vk_posts(chat_id, telegram_user_id)
     elif lowered == "/cancel":
@@ -12083,6 +11886,7 @@ def cosplay_connector_handle_private_message(message: dict[str, Any]) -> None:
                     CONNECTOR_TELEGRAM_USER_GROUP,
                     CONNECTOR_TELEGRAM_CHANNEL_GROUP,
                     CONNECTOR_VK_TOKEN_GROUP,
+                    CONNECTOR_VK_REFRESH_GROUP,
                     CONNECTOR_VK_GROUP_GROUP,
                     CONNECTOR_ENABLED_GROUP,
                     CONNECTOR_STOP_TAGS_GROUP,
@@ -12203,27 +12007,6 @@ def cosplay_connector_handle_update(update: dict[str, Any]) -> None:
                 cosplay_connector_request("answerCallbackQuery", json_payload={"callback_query_id": callback_id})
             except RuntimeError:
                 pass
-        if data.startswith("connector:boosty:") and (
-            chat.get("type") != "private" or cosplay_connector_get_state(chat_id).get("step") != "boosty_access"
-        ):
-            return
-        if data == "connector:boosty:cancel":
-            cosplay_connector_set_state(chat_id)
-            cosplay_connector_send(chat_id, "Публикация в Boosty отменена.")
-            return
-        if data == "connector:boosty:sale":
-            if not boosty_connector_can_publish(chat_id, telegram_user_id):
-                return
-            cosplay_connector_set_state(chat_id, "boosty_sale_price")
-            cosplay_connector_send(chat_id, "Введите цену разовой покупки поста в рублях.")
-            return
-        level_match = re.fullmatch(r"connector:boosty:level:(\d+)", data)
-        if level_match:
-            if not boosty_connector_can_publish(chat_id, telegram_user_id):
-                return
-            cosplay_connector_set_state(chat_id, "boosty_publish", level_id=level_match.group(1), price="0")
-            cosplay_connector_send(chat_id, "Отправьте текст или одну фотографию с подписью для платного поста Boosty.")
-            return
         if data == "connector:pull:cancel":
             cosplay_connector_send(chat_id, "Импорт отменён.")
             return
@@ -12458,6 +12241,71 @@ def cosplay_connector_vk_attachments(
     return attachments
 
 
+class ConnectorVkRefreshError(RuntimeError):
+    pass
+
+
+def connector_vk_refresh_credentials(exchange: dict[str, Any], device_id: str) -> str:
+    refresh_token = exchange.get("refresh_token")
+    if not isinstance(refresh_token, str) or not refresh_token or not device_id:
+        return ""
+    expires_in = parse_positive_int(str(exchange.get("expires_in") or ""))
+    return json.dumps({
+        "refresh_token": refresh_token,
+        "device_id": device_id,
+        "expires_at": int(time.time()) + expires_in if expires_in else 0,
+    })
+
+
+def cosplay_connector_refresh_vk_token(db: Session, user_id: int, token: str, *, force: bool = False) -> str:
+    row = db.execute(select(UserOption).where(
+        UserOption.user_id == user_id, UserOption.group == CONNECTOR_VK_REFRESH_GROUP,
+    )).scalar_one_or_none()
+    if row is None:
+        if force:
+            raise ConnectorVkRefreshError("Для этой привязки нет данных для автообновления. Войдите через /vk_connect.")
+        return token
+    stored_value = row.value
+    credentials = json.loads(decrypt_secret_option_value(stored_value) or "{}")
+    expires_at = credentials.get("expires_at") or 0
+    if not force and (not expires_at or expires_at > time.time() + 60):
+        return token
+    state = secrets.token_urlsafe(32)
+    try:
+        response = requests.post(
+            "https://id.vk.ru/oauth2/auth",
+            params={
+                "client_id": VKID_APP_ID, "grant_type": "refresh_token",
+                "device_id": credentials["device_id"], "redirect_uri": VK_CONNECTOR_REDIRECT_URI,
+                "state": state,
+            },
+            data={"refresh_token": credentials["refresh_token"]},
+            timeout=max(10, HTTP_TIMEOUT_SECONDS * 2),
+            allow_redirects=False,
+        )
+        exchange = response.json()
+    except (requests.RequestException, ValueError):
+        raise ConnectorVkRefreshError("VK ID временно недоступен. Попробуйте /send_vk позже.") from None
+    if response.status_code >= 500 or response.status_code == 429:
+        raise ConnectorVkRefreshError("VK ID временно недоступен. Попробуйте /send_vk позже.")
+    new_token = exchange.get("access_token") if isinstance(exchange, dict) else None
+    new_credentials = connector_vk_refresh_credentials(exchange, credentials["device_id"]) if isinstance(exchange, dict) else ""
+    if (
+        response.status_code != 200 or not isinstance(new_token, str) or not new_token
+        or not new_credentials or exchange.get("state") != state
+    ):
+        raise ConnectorVkRefreshError("VK ID не обновил токен. Войдите через /vk_connect и повторите через /send_vk.")
+    changed = db.execute(update(UserOption).where(
+        UserOption.id == row.id, UserOption.value == stored_value,
+    ).values(value=encrypt_secret_option_value(new_credentials)))
+    if changed.rowcount != 1:
+        db.rollback()
+        raise ConnectorVkRefreshError("Привязка VK изменилась. Повторите отправку через /send_vk.")
+    set_secret_user_option_value(db, user_id, CONNECTOR_VK_TOKEN_GROUP, new_token)
+    db.commit()
+    return new_token
+
+
 def cosplay_connector_publish_for_user(
     user_id: int,
     post_payload: dict[str, Any],
@@ -12481,7 +12329,8 @@ def cosplay_connector_publish_for_user(
                 cosplay_connector_send(target_chat_id, "Публикация отменена: настройка VK не завершена.")
             return False
         message_text = str(post_payload.get("text") or post_payload.get("caption") or "").strip()
-        try:
+
+        def publish_with_token(token: str) -> str:
             attachments = cosplay_connector_vk_attachments(
                 token,
                 str(group["group_id"]),
@@ -12501,12 +12350,33 @@ def cosplay_connector_publish_for_user(
             post_id = str(payload.get("post_id") or "") if isinstance(payload, dict) else str(payload or "")
             if not post_id:
                 raise RuntimeError("VK не вернул идентификатор опубликованного поста.")
+            return post_id
+
+        try:
+            token = cosplay_connector_refresh_vk_token(db, user_id, token)
+            try:
+                post_id = publish_with_token(token)
+            except RuntimeError as exc:
+                if "[код 5]" not in str(exc):
+                    raise
+                token = cosplay_connector_refresh_vk_token(db, user_id, token, force=True)
+                try:
+                    post_id = publish_with_token(token)
+                except RuntimeError as retry_error:
+                    if "[код 5]" in str(retry_error):
+                        raise ConnectorVkRefreshError("VK отклонил обновлённый токен. Войдите через /vk_connect.") from None
+                    raise
             if target_chat_id:
                 cosplay_connector_send(
                     target_chat_id,
                     f"Опубликовано в VK: https://vk.ru/wall-{group['group_id']}_{post_id}",
                 )
             return True
+        except ConnectorVkRefreshError as exc:
+            if target_chat_id:
+                action = "Автопубликация" if not notification_chat_id else "Публикация"
+                cosplay_connector_send(target_chat_id, f"{action} в VK не состоялась: не удалось обновить токен. {exc}")
+            return False
         except RuntimeError as exc:
             if target_chat_id:
                 cosplay_connector_send(target_chat_id, f"Не удалось опубликовать пост в VK: {exc}")
@@ -12595,7 +12465,6 @@ def start_cosplay_connector_worker() -> None:
                         {"command": "vk_access", "description": "Ввести кодовое слово для публикации в VK"},
                         {"command": "stop_tag", "description": "Настроить стоп-теги"},
                         {"command": "publish", "description": "Опубликовать материал в VK"},
-                        {"command": "publish_boosty", "description": "Создать платный пост в Boosty"},
                         {"command": "send_vk", "description": "Повторно отправить пост в VK"},
                         {"command": "pull_vk", "description": "Импортировать одну из 5 записей VK"},
                         {"command": "enable", "description": "Включить перенос"},
@@ -36672,10 +36541,15 @@ async def vk_mini_app_connector_connect(request: Request, db: Session = Depends(
     return JSONResponse({"ok": True, "group": group})
 
 
-def save_vk_connector_binding(db: Session, user_id: int, token: str, group: dict[str, str]) -> None:
+def save_vk_connector_binding(
+    db: Session, user_id: int, token: str, group: dict[str, str], *, refresh_credentials: str = ""
+) -> None:
+    previous = cosplay_connector_selected_vk_group(db, user_id)
     set_secret_user_option_value(db, user_id, CONNECTOR_VK_TOKEN_GROUP, token)
+    set_secret_user_option_value(db, user_id, CONNECTOR_VK_REFRESH_GROUP, refresh_credentials)
     set_user_option_value(db, user_id, CONNECTOR_VK_GROUP_GROUP, json.dumps(group, ensure_ascii=False))
-    set_user_option_value(db, user_id, CONNECTOR_ENABLED_GROUP, "")
+    if not refresh_credentials or previous.get("group_id") != group["group_id"] or previous.get("vk_user_id") != group["vk_user_id"]:
+        set_user_option_value(db, user_id, CONNECTOR_ENABLED_GROUP, "")
     set_user_option_value(db, user_id, CONNECTOR_VK_OAUTH_PENDING, "")
     db.commit()
 
@@ -36761,8 +36635,12 @@ def vk_connector_oauth_callback(
         group = validate_vk_connector_user_token(token, expected_vk_user_id=user.vk_user_id, group_id=pending["group_id"])
     except RuntimeError as exc:
         return result(f"VK выдал токен, но он не прошёл проверку CosplayConnector. {exc}")
-    save_vk_connector_binding(db, user_id, token, group)
-    return result(f"CosplayConnector подключён к «{group['title']}». Для автопереноса используйте /enable в боте.", 200)
+    save_vk_connector_binding(
+        db, user_id, token, group, refresh_credentials=connector_vk_refresh_credentials(exchange, device_id)
+    )
+    enabled = get_user_option_value(db, user_id, CONNECTOR_ENABLED_GROUP) == "1"
+    hint = "Автоперенос включён." if enabled else "Для автопереноса используйте /enable в боте."
+    return result(f"CosplayConnector подключён к «{group['title']}». {hint}", 200)
 
 
 @app.post("/api/vk-mini-app/connector/disconnect")
@@ -36770,6 +36648,7 @@ async def vk_mini_app_connector_disconnect(request: Request, db: Session = Depen
     payload = await request.json()
     user = vk_mini_app_user(db, str(payload.get("launch_params") or "") if isinstance(payload, dict) else "")
     set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_TOKEN_GROUP, "")
+    set_secret_user_option_value(db, int(user.id), CONNECTOR_VK_REFRESH_GROUP, "")
     set_user_option_value(db, int(user.id), CONNECTOR_VK_GROUP_GROUP, "")
     set_user_option_value(db, int(user.id), CONNECTOR_ENABLED_GROUP, "")
     set_user_option_value(db, int(user.id), CONNECTOR_VK_OAUTH_PENDING, "")

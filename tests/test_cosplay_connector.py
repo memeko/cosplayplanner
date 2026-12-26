@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 os.environ.setdefault("SECRET_KEY", "test-only-cosplay-connector")
@@ -10,6 +10,56 @@ from app import main
 
 
 class CosplayConnectorTests(unittest.TestCase):
+    def test_vk_refresh_rotates_both_tokens(self) -> None:
+        db = MagicMock()
+        row = db.execute.return_value.scalar_one_or_none.return_value
+        row.id = 10
+        row.value = main.encrypt_secret_option_value(
+            main.connector_vk_refresh_credentials({"refresh_token": "old-refresh"}, "device")
+        )
+        db.execute.return_value.rowcount = 1
+        response = MagicMock(status_code=200)
+        response.json.return_value = {
+            "access_token": "new-access", "refresh_token": "new-refresh",
+            "state": "test-state", "expires_in": 3600,
+        }
+        with (
+            patch.object(main.secrets, "token_urlsafe", return_value="test-state"),
+            patch.object(main.requests, "post", return_value=response) as post,
+            patch.object(main, "set_secret_user_option_value") as save,
+        ):
+            self.assertEqual(main.cosplay_connector_refresh_vk_token(db, 42, "old", force=True), "new-access")
+        self.assertEqual(post.call_args.kwargs["data"], {"refresh_token": "old-refresh"})
+        self.assertEqual(post.call_args.kwargs["params"]["device_id"], "device")
+        stored = db.execute.call_args.args[0].compile().params["value"]
+        self.assertIn("new-refresh", main.decrypt_secret_option_value(stored))
+        save.assert_called_once_with(db, 42, main.CONNECTOR_VK_TOKEN_GROUP, "new-access")
+        db.commit.assert_called_once()
+
+    def test_automatic_vk_publish_retries_auth_error_or_notifies_owner(self) -> None:
+        for refresh_ok in (True, False):
+            with (
+                self.subTest(refresh_ok=refresh_ok),
+                patch.object(main, "SessionLocal"),
+                patch.object(main, "user_has_premium_status", return_value=True),
+                patch.object(main, "cosplay_connector_selected_vk_group", return_value={"api_token": "old", "group_id": "3"}),
+                patch.object(main, "get_user_option_value", return_value="9001"),
+                patch.object(main, "cosplay_connector_vk_attachments", return_value=[]),
+                patch.object(main, "vk_content_api_call", side_effect=[RuntimeError("[код 5] expired"), {"post_id": 17}]) as api,
+                patch.object(main, "cosplay_connector_refresh_vk_token", side_effect=[
+                    "old", "new" if refresh_ok else main.ConnectorVkRefreshError("Войдите через /vk_connect."),
+                ]) as refresh,
+                patch.object(main, "cosplay_connector_send") as send,
+            ):
+                self.assertEqual(main.cosplay_connector_publish_for_user(42, {"text": "Пост"}), refresh_ok)
+                self.assertTrue(refresh.call_args.kwargs["force"])
+                self.assertEqual(send.call_args.args[0], "9001")
+                if refresh_ok:
+                    self.assertEqual([call.args[0] for call in api.call_args_list], ["old", "new"])
+                else:
+                    api.assert_called_once()
+                    self.assertIn("Автопубликация в VK не состоялась", send.call_args.args[1])
+
     def test_vk_code_is_an_alternative_to_premium_only_when_enabled(self) -> None:
         from types import SimpleNamespace
 
@@ -25,20 +75,6 @@ class CosplayConnectorTests(unittest.TestCase):
             patch.object(main, "CONNECTOR_VK_ACCESS_WORD", ""),
         ):
             self.assertFalse(main.cosplay_connector_has_vk_access(object(), SimpleNamespace(id=42)))
-
-    def test_boosty_sale_requires_confirmed_price(self) -> None:
-        with (
-            patch.object(main, "BOOSTY_BLOG_NAME", "example"),
-            patch.object(main, "boosty_connector_request", return_value={"id": "post-1", "price": 300}) as request,
-        ):
-            url = main.boosty_connector_publish_message({"text": "Платный текст"}, {"level_id": "0", "price": "300"})
-            self.assertEqual(url, "https://boosty.to/example/posts/post-1")
-            form = request.call_args.kwargs["data"]
-            self.assertEqual(form["title"], "Новая публикация")
-            self.assertEqual((form["subscription_level_id"], form["price"]), ("0", "300"))
-            request.return_value = {"id": "post-2", "price": 0}
-            with self.assertRaisesRegex(RuntimeError, "другие условия доступа"):
-                main.boosty_connector_publish_message({"text": "Платный текст"}, {"level_id": "0", "price": "300"})
 
     def tearDown(self) -> None:
         with main.cosplay_connector_media_lock:
