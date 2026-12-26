@@ -3858,9 +3858,9 @@ def can_edit_card(user: User, card: CosplanCard) -> bool:
         return True
     if card.user_id == user.id:
         return True
-    if user_matches_alias(user, card.project_leader):
     if card.plan_type != "project":
         return False
+    if user_matches_alias(user, card.project_leader):
         return True
     return user_is_card_coproplayer(user, card)
 
@@ -26925,7 +26925,18 @@ def cosplan_coproplayers(
         )
         db.commit()
         hidden_card_ids = valid_hidden_card_ids
+    columns, hidden_people = build_coproplayer_columns(db, user, all_cards)
+    coproplayers_total = len(columns.keys() - hidden_people)
+    return render_coproplayer_board(request, db, user, columns, hidden_people, hidden_card_ids, q, current_status, page, coproplayers_total)
+
+
+def build_coproplayer_columns(db: Session, user: User, all_cards):
     alias_to_username, users_by_username, _ = build_user_alias_lookup(db)
+    hidden_people = {
+        alias_to_username.get(key, key).casefold()
+        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP)
+        if (key := normalize_username(str(value)).casefold())
+    }
     columns: dict[str, dict[str, Any]] = {}
     own_username = normalize_username(user.username).casefold()
     usernames_by_id = {person.id: person.username for person in users_by_username.values()}
@@ -26973,6 +26984,10 @@ def cosplan_coproplayers(
             seen_card_columns.add(column["key"].casefold())
             column["cards"].append(card)
 
+    return columns, hidden_people
+
+
+def render_coproplayer_board(request, db, user, columns, hidden_people, hidden_card_ids, q, current_status, page, coproplayers_total):
     needle = q.strip().casefold()
     visible_columns: list[dict[str, Any]] = []
     for column in columns.values():
@@ -27014,18 +27029,7 @@ def cosplan_coproplayers(
     page_count = max(1, (total_columns + per_page - 1) // per_page)
     current_page = max(1, min(int(page or 1), page_count))
     page_start = (current_page - 1) * per_page
-    columns, hidden_people = build_coproplayer_columns(db, user, all_cards)
-    coproplayers_total = len(columns.keys() - hidden_people)
-    return render_coproplayer_board(request, db, user, columns, hidden_people, hidden_card_ids, q, current_status, page, coproplayers_total)
-
-
-def build_coproplayer_columns(db: Session, user: User, all_cards):
     visible_columns = visible_columns[page_start : page_start + per_page]
-    hidden_people = {
-        alias_to_username.get(key, key).casefold()
-        for value in get_options(db, user.id, COPROPLAYER_HIDDEN_PERSON_GROUP)
-        if (key := normalize_username(str(value)).casefold())
-    }
 
     return template_response(
         request,
@@ -27073,10 +27077,6 @@ async def cosplan_coproplayer_add(request: Request, db: Session = Depends(get_db
 async def cosplan_coproplayer_visibility(request: Request, db: Session = Depends(get_db)):
     user = current_user(request, db)
     if not user:
-    return columns, hidden_people
-
-
-def render_coproplayer_board(request, db, user, columns, hidden_people, hidden_card_ids, q, current_status, page, coproplayers_total):
         return redirect("/login")
     form = await request.form()
     raw_name = normalize_username(str(form.get("coproplayer", "")))
@@ -28880,6 +28880,7 @@ def cosplan_detail(card_id: int, request: Request, db: Session = Depends(get_db)
     ).scalars().all()
     card_date_conflicts = build_card_date_conflicts([card], all_cards, festivals)
 
+    comment_card, comment_card_ids = card_comment_scope(db, card, user)
     comments = db.execute(
         select(CardComment).where(CardComment.card_id.in_(comment_card_ids)).order_by(CardComment.created_at, CardComment.id)
     ).scalars().all()
@@ -28969,7 +28970,6 @@ def cosplan_detail(card_id: int, request: Request, db: Session = Depends(get_db)
             link_author = related_owners.get(related_link["user_id"]) or related_owners.get(linked.user_id)
             author_label = f"@{preferred_user_alias(link_author)}" if link_author else ""
             card_label = linked.character_name or f"Карточка #{linked.id}"
-    comment_card, comment_card_ids = card_comment_scope(db, card, user)
             related_status = int(
                 linked_effective_status_map.get(
                     int(linked.id),
@@ -29124,6 +29124,7 @@ async def cosplan_add_comment(card_id: int, request: Request, db: Session = Depe
         return redirect(redirect_to)
 
     parent_id: int | None = None
+    comment_card_id = comment_card.id
     if parent_id_raw:
         try:
             parsed_parent_id = int(parent_id_raw)
@@ -29135,6 +29136,7 @@ async def cosplan_add_comment(card_id: int, request: Request, db: Session = Depe
             ).scalar_one_or_none()
             if parent_comment:
                 parent_id = parent_comment.id
+                comment_card_id = parent_comment.card_id
 
     db.add(
         CardComment(
@@ -29160,10 +29162,11 @@ def cosplan_delete_comment(card_id: int, comment_id: int, request: Request, db: 
         add_flash(request, "Карточка не найдена.", "error")
         return redirect("/cosplan")
 
+    _, comment_card_ids = card_comment_scope(db, card, user)
     comment = db.execute(
         select(CardComment).where(
             CardComment.id == comment_id,
-            CardComment.card_id == comment.card_id,
+            CardComment.card_id.in_(comment_card_ids),
         )
     ).scalar_one_or_none()
     if not comment:
@@ -29175,7 +29178,7 @@ def cosplan_delete_comment(card_id: int, comment_id: int, request: Request, db: 
 
     replies = db.execute(
         select(CardComment).where(
-            CardComment.card_id.in_(comment_card_ids),
+            CardComment.card_id == comment.card_id,
             CardComment.parent_id == comment.id,
         )
     ).scalars().all()
@@ -29213,7 +29216,6 @@ def cosplan_edit(card_id: int, request: Request, db: Session = Depends(get_db)):
             db,
             owner_for_options,
             current_card_id=card.id,
-    comment_card_id = comment_card.id
             related_cards_user_id=user.id,
         ),
     )
@@ -29225,7 +29227,6 @@ def save_card_from_form(form: Any, card: CosplanCard, user: User, db: Session) -
     allowed_unknown_price_fields = {
         "costume_prepayment",
         "costume_postpayment",
-                comment_card_id = parent_comment.card_id
         "costume_buy_price",
         "costume_fabric_price",
         "costume_hardware_price",
@@ -29251,7 +29252,6 @@ def save_card_from_form(form: Any, card: CosplanCard, user: User, db: Session) -
         return parse_float(str(form.get(field_name, "")))
 
     costume_fabric_rows = parse_costume_fabric_rows_from_form(form)
-    _, comment_card_ids = card_comment_scope(db, card, user)
     costume_hardware_rows = parse_costume_hardware_rows_from_form(form)
     wig_accessory_rows = parse_supply_rows_from_form(form, "wig_accessory")
     craft_material_rows = parse_supply_rows_from_form(form, "craft_material")
