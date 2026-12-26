@@ -10,6 +10,36 @@ from app import main
 
 
 class CosplayConnectorTests(unittest.TestCase):
+    def test_vk_code_is_an_alternative_to_premium_only_when_enabled(self) -> None:
+        from types import SimpleNamespace
+
+        with (
+            patch.object(main, "user_has_premium_status", return_value=False),
+            patch.object(main, "get_user_option_value", return_value="1"),
+            patch.object(main, "CONNECTOR_VK_ACCESS_WORD", "связка"),
+        ):
+            self.assertTrue(main.cosplay_connector_has_vk_access(object(), SimpleNamespace(id=42)))
+        with (
+            patch.object(main, "user_has_premium_status", return_value=False),
+            patch.object(main, "get_user_option_value", return_value="1"),
+            patch.object(main, "CONNECTOR_VK_ACCESS_WORD", ""),
+        ):
+            self.assertFalse(main.cosplay_connector_has_vk_access(object(), SimpleNamespace(id=42)))
+
+    def test_boosty_sale_requires_confirmed_price(self) -> None:
+        with (
+            patch.object(main, "BOOSTY_BLOG_NAME", "example"),
+            patch.object(main, "boosty_connector_request", return_value={"id": "post-1", "price": 300}) as request,
+        ):
+            url = main.boosty_connector_publish_message({"text": "Платный текст"}, {"level_id": "0", "price": "300"})
+            self.assertEqual(url, "https://boosty.to/example/posts/post-1")
+            form = request.call_args.kwargs["data"]
+            self.assertEqual(form["title"], "Новая публикация")
+            self.assertEqual((form["subscription_level_id"], form["price"]), ("0", "300"))
+            request.return_value = {"id": "post-2", "price": 0}
+            with self.assertRaisesRegex(RuntimeError, "другие условия доступа"):
+                main.boosty_connector_publish_message({"text": "Платный текст"}, {"level_id": "0", "price": "300"})
+
     def tearDown(self) -> None:
         with main.cosplay_connector_media_lock:
             main.cosplay_connector_media_groups.clear()
