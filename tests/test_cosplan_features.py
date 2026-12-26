@@ -9,6 +9,12 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.main import (
     build_card_date_conflicts,
+    can_comment_on_card,
+    can_edit_card,
+    card_comment_scope,
+    get_cosplan_section_totals,
+    COPROPLAYER_HIDDEN_PERSON_GROUP,
+    replace_user_option_values,
     create_quick_coproplayer_card,
     normalize_city_label,
 )
@@ -16,6 +22,42 @@ from app.models import CosplanCard, User
 
 
 class CosplanFeatureTests(unittest.TestCase):
+    def test_coproplayer_can_comment_after_project_becomes_personal(self) -> None:
+        owner = User(id=1, username="owner")
+        partner = User(id=2, username="partner", cosplay_nick="alias")
+        outsider = User(id=3, username="outsider")
+        card = CosplanCard(
+            id=10, user_id=owner.id, plan_type="project", project_leader="alias",
+            coproplayer_nicks_json=["alias"],
+        )
+        self.assertTrue(can_edit_card(partner, card))
+        card.plan_type = "personal"
+        self.assertFalse(can_edit_card(partner, card))
+        self.assertTrue(can_edit_card(owner, card))
+        self.assertTrue(can_comment_on_card(card, partner))
+        self.assertFalse(can_comment_on_card(card, outsider))
+
+        copy = CosplanCard(id=11, user_id=partner.id, is_shared_copy=True, source_card_id=card.id)
+        db = SimpleNamespace(get=lambda model, card_id: card if card_id == card.id else None)
+        self.assertEqual(card_comment_scope(db, copy, partner), (card, {10, 11}))
+
+    def test_coproplayer_total_excludes_self_hidden_people_and_duplicate_aliases(self) -> None:
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as db:
+            owner = User(username="owner", cosplay_nick="my-alias", email="owner@example.test", password_hash="unused")
+            partner = User(username="partner", cosplay_nick="alias", email="partner@example.test", password_hash="unused")
+            db.add_all([owner, partner])
+            db.flush()
+            db.add(CosplanCard(
+                user_id=owner.id, character_name="Тест",
+                coproplayer_nicks_json=["owner", "my-alias", "partner", "alias", "old-typo"],
+            ))
+            replace_user_option_values(db, owner.id, COPROPLAYER_HIDDEN_PERSON_GROUP, ["old-typo"])
+            db.commit()
+            self.assertEqual(get_cosplan_section_totals(db, owner.id)["coproplayers_total"], 1)
+        engine.dispose()
+
     def test_date_conflicts_compare_complete_calendar_date(self) -> None:
         card = SimpleNamespace(
             id=1,
