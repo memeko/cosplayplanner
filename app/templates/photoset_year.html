@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="section-head">
+  <div><h1>Фотосеты</h1><p class="meta">Распределите фотосеты без даты съёмки по ориентировочным месяцам.</p></div>
+</section>
+{% set section = 'photosets' %}
+{% include '_cosplan_section_tabs.html' %}
+<nav class="tabs" aria-label="Вид фотосетов">
+  <a class="tab" href="/cosplan/photosets">Карточки</a>
+  <a class="tab active" aria-current="page" href="/cosplan/photosets/year?year={{ year }}">Годовая сетка</a>
+</nav>
+<form class="actions-inline wrap" method="get">
+  <label>Год <input type="number" name="year" value="{{ year }}" min="1" max="9999" required></label>
+  <button class="btn">Показать</button>
+</form>
+
+{% macro photoset_row(item) %}
+<li draggable="true" data-photoset-id="{{ item.id }}">
+  <a href="/cosplan/photosets/{{ item.id }}" draggable="false">{{ item.title }}</a>
+  <form class="actions-inline wrap" method="post" action="?year={{ year }}">
+    <input type="hidden" name="photoset_id" value="{{ item.id }}">
+    <select name="month" aria-label="Ориентировочный месяц: {{ item.title }}">
+      <option value="">Без месяца</option>
+      {% for key, label in months %}
+      <option value="{{ key }}" {% if key == item.planned_month %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-small">Перенести</button>
+  </form>
+</li>
+{% endmacro %}
+
+<div class="photoset-year-grid" id="photoset-year-grid">
+  <section class="card photoset-year-pool" data-month="">
+    <h2>Без месяца</h2>
+    <ul>{% for item in unassigned %}{{ photoset_row(item) }}{% else %}<li class="meta">Нет фотосетов без месяца</li>{% endfor %}</ul>
+  </section>
+  {% for key, label in months %}
+  <section class="card" data-month="{{ key }}">
+    <h2>{{ label }}</h2>
+    <ul>{% for item in columns[key] %}{{ photoset_row(item) }}{% endfor %}</ul>
+    <form class="actions-inline wrap" method="post" action="?year={{ year }}">
+      <input type="hidden" name="month" value="{{ key }}">
+      <input name="title" maxlength="255" required placeholder="Название фотосета" aria-label="Название фотосета, {{ label }}">
+      <button class="btn btn-accent btn-small">Добавить</button>
+    </form>
+  </section>
+  {% endfor %}
+</div>
+<style>
+  .photoset-year-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; margin-top: 1rem; }
+  .photoset-year-pool { grid-column: 1 / -1; }
+  .photoset-year-grid ul { list-style: none; padding: 0; }
+  .photoset-year-grid li[draggable] { padding: .6rem; margin-bottom: .5rem; border: 1px solid rgba(123,114,255,.3); border-radius: 12px; overflow-wrap: anywhere; cursor: grab; }
+  .photoset-year-grid select, .photoset-year-grid input { max-width: 100%; }
+  .photoset-year-grid .card:has(li[draggable]:active) { border-color: #7b72ff; }
+</style>
+<script>
+  const photosetGrid = document.getElementById('photoset-year-grid');
+  let draggedPhotoset;
+  photosetGrid.addEventListener('dragstart', (event) => {
+    draggedPhotoset = event.target.closest('[data-photoset-id]');
+    if (!draggedPhotoset) return;
+    event.dataTransfer.setData('text/plain', draggedPhotoset.dataset.photosetId);
+    event.dataTransfer.effectAllowed = 'move';
+  });
+  photosetGrid.addEventListener('dragend', () => { draggedPhotoset = null; });
+  photosetGrid.addEventListener('dragover', (event) => {
+    if (draggedPhotoset && event.target.closest('[data-month]')) event.preventDefault();
+  });
+  photosetGrid.addEventListener('drop', (event) => {
+    const cell = event.target.closest('[data-month]');
+    if (!draggedPhotoset || !cell) return;
+    event.preventDefault();
+    const form = draggedPhotoset.querySelector('form');
+    if (form.elements.month.value === cell.dataset.month) return;
+    form.elements.month.value = cell.dataset.month;
+    form.requestSubmit();
+  });
+</script>
+{% endblock %}

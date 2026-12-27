@@ -1698,6 +1698,7 @@ def apply_schema_migrations() -> None:
             ("linked_photoset_id", "INTEGER"),
         ],
         "photosets": [
+            ("planned_month", "VARCHAR(7)"),
             ("linked_card_ids_json", "JSON NOT NULL DEFAULT '[]'"),
             ("corrections_json", "JSON NOT NULL DEFAULT '[]'"),
             ("links_json", "JSON NOT NULL DEFAULT '[]'"),
@@ -3851,12 +3852,12 @@ def user_is_card_coproplayer(user: User, card: CosplanCard) -> bool:
 def can_edit_card(user: User, card: CosplanCard) -> bool:
     if card.is_shared_copy:
         return False
-    if can_edit_all_cards(user):
-        return True
     if card.user_id == user.id:
         return True
     if card.plan_type != "project":
         return False
+    if can_edit_all_cards(user):
+        return True
     if user_matches_alias(user, card.project_leader):
         return True
     return user_is_card_coproplayer(user, card)
@@ -26499,7 +26500,10 @@ def cosplan_list(
     section_totals = get_cosplan_section_totals(db, user.id)
     all_cards = db.execute(
         select(CosplanCard)
-        .where(CosplanCard.user_id == user.id)
+        .where(
+            CosplanCard.user_id == user.id,
+            or_(CosplanCard.is_shared_copy.is_(False), CosplanCard.plan_type == "project"),
+        )
         .order_by(CosplanCard.is_priority.desc(), CosplanCard.updated_at.desc())
     ).scalars().all()
 
@@ -27898,6 +27902,66 @@ def photoset_list(request: Request, q: str = "", status: str = "all", page: int 
     page = min(page, pages)
     items = db.execute(query.order_by(Photoset.updated_at.desc(), Photoset.id.desc()).offset((page - 1) * per_page).limit(per_page)).scalars().all()
     return template_response(request, "photoset_list.html", user=user, active_tab="cosplan", items=items, costs={item.id: photoset_costs(item) for item in items}, statuses=PHOTOSET_STATUSES, current_status=status, q=q, page=page, pages=pages, total=total, **get_cosplan_section_totals(db, user.id))
+
+
+@app.get("/cosplan/photosets/year", response_class=HTMLResponse)
+def photoset_year(request: Request, year: int | None = None, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    if year is None or not 1 <= year <= 9999:
+        year = datetime.now(SITE_TIMEZONE).year
+    months = [(f"{year:04d}-{month:02d}", month_label_ru(date(year, month, 1))) for month in range(1, 13)]
+    columns = {key: [] for key, _ in months}
+    unassigned = []
+    items = db.scalars(select(Photoset).where(
+        Photoset.user_id == user.id,
+        Photoset.status == "preparation",
+        Photoset.shooting_date.is_(None),
+        Photoset.event_date.is_(None),
+    ).order_by(Photoset.id)).all()
+    for item in items:
+        if not item.planned_month:
+            unassigned.append(item)
+        elif item.planned_month in columns:
+            columns[item.planned_month].append(item)
+    return template_response(
+        request, "photoset_year.html", user=user, active_tab="cosplan",
+        year=year, months=months, columns=columns, unassigned=unassigned,
+        **get_cosplan_section_totals(db, user.id),
+    )
+
+
+@app.post("/cosplan/photosets/year")
+async def photoset_year_save(request: Request, year: int, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        return redirect("/login")
+    target = f"/cosplan/photosets/year?year={year}"
+    form = await request.form()
+    month = str(form.get("month", ""))
+    valid_months = {f"{year:04d}-{number:02d}" for number in range(1, 13)}
+    if not 1 <= year <= 9999 or (month and month not in valid_months):
+        add_flash(request, "Выберите месяц на годовой сетке.", "error")
+        return redirect(target)
+
+    item_id = str(form.get("photoset_id", ""))
+    if item_id:
+        ids = parse_id_list([item_id])
+        item = owned_photoset(db, user, ids[0]) if ids and ids[0] <= 2_147_483_647 else None
+        if not item or item.status != "preparation" or photoset_calendar_date(item):
+            add_flash(request, "Можно перенести только свой фотосет на этапе подготовки без даты съёмки.", "error")
+            return redirect(target)
+    else:
+        title = str(form.get("title", "")).strip()
+        if not title or len(title) > 255 or not month:
+            add_flash(request, "Укажите месяц и название фотосета до 255 символов.", "error")
+            return redirect(target)
+        item = Photoset(user_id=user.id, title=title, fandom="", status="preparation")
+        db.add(item)
+    item.planned_month = month or None
+    db.commit()
+    return redirect(target)
 
 
 @app.get("/cosplan/photosets/new", response_class=HTMLResponse)

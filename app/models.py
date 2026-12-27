@@ -507,6 +507,7 @@ class Photoset(Base):
     au_name = Column(String(255), nullable=True)
     roles_json = Column(JSON, nullable=False, default=list)
     event_date = Column(Date, nullable=True)
+    planned_month = Column(String(7), nullable=True)
     studio_name = Column(String(255), nullable=True)
     studio_address = Column(Text, nullable=True)
     hourly_price = Column(Float, nullable=True)

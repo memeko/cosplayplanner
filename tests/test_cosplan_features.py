@@ -13,6 +13,7 @@ from app.main import (
     can_edit_card,
     card_comment_scope,
     get_cosplan_section_totals,
+    get_editable_card,
     COPROPLAYER_HIDDEN_PERSON_GROUP,
     replace_user_option_values,
     create_quick_coproplayer_card,
@@ -33,12 +34,17 @@ class CosplanFeatureTests(unittest.TestCase):
         self.assertTrue(can_edit_card(partner, card))
         card.plan_type = "personal"
         self.assertFalse(can_edit_card(partner, card))
+        partner._can_edit_all_cards = True
+        self.assertFalse(can_edit_card(partner, card))
         self.assertTrue(can_edit_card(owner, card))
         self.assertTrue(can_comment_on_card(card, partner))
         self.assertFalse(can_comment_on_card(card, outsider))
 
         copy = CosplanCard(id=11, user_id=partner.id, is_shared_copy=True, source_card_id=card.id)
-        db = SimpleNamespace(get=lambda model, card_id: card if card_id == card.id else None)
+        cards = {card.id: card, copy.id: copy}
+        db = SimpleNamespace(get=lambda model, card_id: cards.get(card_id))
+        self.assertIsNone(get_editable_card(db, card.id, partner))
+        self.assertIsNone(get_editable_card(db, copy.id, partner))
         self.assertEqual(card_comment_scope(db, copy, partner), (card, {10, 11}))
 
     def test_coproplayer_total_excludes_self_hidden_people_and_duplicate_aliases(self) -> None:
