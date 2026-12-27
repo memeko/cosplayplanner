@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block content %}
 <section class="section-head"><div><h1>Фотосеты</h1><p class="meta">Карточек: <strong>{{ total }}</strong></p></div><a class="btn btn-accent" href="/cosplan/photosets/new">Новый фотосет</a></section>
 {% set section='photosets' %}{% include '_cosplan_section_tabs.html' %}
-<nav class="tabs" aria-label="Вид фотосетов">
+<nav class="tabs photoset-view-tabs" aria-label="Вид фотосетов">
   <a class="tab active" aria-current="page" href="/cosplan/photosets">Карточки</a>
   <a class="tab" href="/cosplan/photosets/year">Годовая сетка</a>
 </nav>

@@ -5,28 +5,19 @@
 </section>
 {% set section = 'photosets' %}
 {% include '_cosplan_section_tabs.html' %}
-<nav class="tabs" aria-label="Вид фотосетов">
+<nav class="tabs photoset-view-tabs" aria-label="Вид фотосетов">
   <a class="tab" href="/cosplan/photosets">Карточки</a>
   <a class="tab active" aria-current="page" href="/cosplan/photosets/year?year={{ year }}">Годовая сетка</a>
 </nav>
-<form class="actions-inline wrap" method="get">
-  <label>Год <input type="number" name="year" value="{{ year }}" min="1" max="9999" required></label>
-  <button class="btn">Показать</button>
-</form>
+<nav class="tabs photoset-view-tabs" aria-label="Год планирования">
+  {% for option in year_options %}
+  <a class="tab{% if option == year %} active{% endif %}" href="?year={{ option }}"{% if option == year %} aria-current="page"{% endif %}>{{ option }}</a>
+  {% endfor %}
+</nav>
 
 {% macro photoset_row(item) %}
 <li draggable="true" data-photoset-id="{{ item.id }}">
-  <a href="/cosplan/photosets/{{ item.id }}" draggable="false">{{ item.title }}</a>
-  <form class="actions-inline wrap" method="post" action="?year={{ year }}">
-    <input type="hidden" name="photoset_id" value="{{ item.id }}">
-    <select name="month" aria-label="Ориентировочный месяц: {{ item.title }}">
-      <option value="">Без месяца</option>
-      {% for key, label in months %}
-      <option value="{{ key }}" {% if key == item.planned_month %}selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-    <button class="btn btn-small">Перенести</button>
-  </form>
+  <a class="card-title-link" href="/cosplan/photosets/{{ item.id }}">{{ item.title }}</a>
 </li>
 {% endmacro %}
 
@@ -39,43 +30,75 @@
   <section class="card" data-month="{{ key }}">
     <h2>{{ label }}</h2>
     <ul>{% for item in columns[key] %}{{ photoset_row(item) }}{% endfor %}</ul>
-    <form class="actions-inline wrap" method="post" action="?year={{ year }}">
-      <input type="hidden" name="month" value="{{ key }}">
-      <input name="title" maxlength="255" required placeholder="Название фотосета" aria-label="Название фотосета, {{ label }}">
-      <button class="btn btn-accent btn-small">Добавить</button>
-    </form>
+    <details class="photoset-year-add">
+      <summary class="btn btn-small" aria-label="Добавить фотосет, {{ label }}">+</summary>
+      <form method="post" action="?year={{ year }}">
+        <input type="hidden" name="month" value="{{ key }}">
+        <input name="title" maxlength="255" required placeholder="Название фотосета" aria-label="Название фотосета, {{ label }}">
+        <button class="btn btn-accent btn-small" aria-label="Создать фотосет">+</button>
+      </form>
+    </details>
   </section>
   {% endfor %}
 </div>
+<form id="photoset-year-move" method="post" action="?year={{ year }}" hidden>
+  <input type="hidden" name="photoset_id">
+  <input type="hidden" name="month">
+</form>
 <style>
   .photoset-year-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; margin-top: 1rem; }
   .photoset-year-pool { grid-column: 1 / -1; }
   .photoset-year-grid ul { list-style: none; padding: 0; }
   .photoset-year-grid li[draggable] { padding: .6rem; margin-bottom: .5rem; border: 1px solid rgba(123,114,255,.3); border-radius: 12px; overflow-wrap: anywhere; cursor: grab; }
-  .photoset-year-grid select, .photoset-year-grid input { max-width: 100%; }
-  .photoset-year-grid .card:has(li[draggable]:active) { border-color: #7b72ff; }
+  .photoset-year-grid li a { cursor: inherit; }
+  .photoset-year-grid .photoset-drop-target { outline: 2px solid #7b72ff; outline-offset: -2px; }
+  .photoset-year-add summary { display: inline-grid; place-items: center; min-width: 2rem; min-height: 2rem; }
+  .photoset-year-add summary::-webkit-details-marker { display: none; }
+  .photoset-year-add form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; margin-top: .4rem; }
 </style>
 <script>
   const photosetGrid = document.getElementById('photoset-year-grid');
+  const moveForm = document.getElementById('photoset-year-move');
   let draggedPhotoset;
+  let targetCell;
+  function highlightCell(cell) {
+    if (targetCell === cell) return;
+    targetCell?.classList.remove('photoset-drop-target');
+    targetCell = cell;
+    targetCell?.classList.add('photoset-drop-target');
+  }
   photosetGrid.addEventListener('dragstart', (event) => {
     draggedPhotoset = event.target.closest('[data-photoset-id]');
     if (!draggedPhotoset) return;
     event.dataTransfer.setData('text/plain', draggedPhotoset.dataset.photosetId);
     event.dataTransfer.effectAllowed = 'move';
   });
-  photosetGrid.addEventListener('dragend', () => { draggedPhotoset = null; });
-  photosetGrid.addEventListener('dragover', (event) => {
-    if (draggedPhotoset && event.target.closest('[data-month]')) event.preventDefault();
+  photosetGrid.addEventListener('dragend', () => {
+    draggedPhotoset = null;
+    highlightCell(null);
+  });
+  document.addEventListener('dragover', (event) => {
+    if (!draggedPhotoset) return;
+    const cell = event.target.closest('#photoset-year-grid [data-month]');
+    highlightCell(cell);
+    if (cell) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    }
   });
   photosetGrid.addEventListener('drop', (event) => {
     const cell = event.target.closest('[data-month]');
     if (!draggedPhotoset || !cell) return;
     event.preventDefault();
-    const form = draggedPhotoset.querySelector('form');
-    if (form.elements.month.value === cell.dataset.month) return;
-    form.elements.month.value = cell.dataset.month;
-    form.requestSubmit();
+    if (draggedPhotoset.closest('[data-month]') === cell) return;
+    moveForm.elements.photoset_id.value = draggedPhotoset.dataset.photosetId;
+    moveForm.elements.month.value = cell.dataset.month;
+    moveForm.requestSubmit();
+  });
+  photosetGrid.querySelectorAll('.photoset-year-add').forEach((details) => {
+    details.addEventListener('toggle', () => {
+      if (details.open) details.querySelector('input[name="title"]').focus();
+    });
   });
 </script>
 {% endblock %}

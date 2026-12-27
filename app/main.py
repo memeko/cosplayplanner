@@ -27909,9 +27909,11 @@ def photoset_year(request: Request, year: int | None = None, db: Session = Depen
     user = current_user(request, db)
     if not user:
         return redirect("/login")
+    current_year = datetime.now(SITE_TIMEZONE).year
     if year is None or not 1 <= year <= 9999:
-        year = datetime.now(SITE_TIMEZONE).year
-    months = [(f"{year:04d}-{month:02d}", month_label_ru(date(year, month, 1))) for month in range(1, 13)]
+        year = current_year
+    year_options = sorted({current_year, current_year + 1, year})
+    months = [(f"{year:04d}-{month:02d}", RU_MONTH_NAMES[month]) for month in range(1, 13)]
     columns = {key: [] for key, _ in months}
     unassigned = []
     items = db.scalars(select(Photoset).where(
@@ -27927,7 +27929,7 @@ def photoset_year(request: Request, year: int | None = None, db: Session = Depen
             columns[item.planned_month].append(item)
     return template_response(
         request, "photoset_year.html", user=user, active_tab="cosplan",
-        year=year, months=months, columns=columns, unassigned=unassigned,
+        year=year, year_options=year_options, months=months, columns=columns, unassigned=unassigned,
         **get_cosplan_section_totals(db, user.id),
     )
 

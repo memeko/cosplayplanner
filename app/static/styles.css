@@ -6610,3 +6610,16 @@ html[data-theme="dark"] .coproplayer-visibility-button { background: rgba(94,91,
   .coproplayer-column { break-inside: avoid; padding: 10px; border: 1px solid #b8c8ff; box-shadow: none; }
   .coproplayer-project-link { padding-right: 4px; }
 }
+html:not([data-theme="dark"]) .photoset-view-tabs .tab {
+  background: #f8fbff;
+  border: 1px solid #8598c4;
+  color: #1f2e4a;
+}
+html:not([data-theme="dark"]) .photoset-view-tabs .tab:hover {
+  background: #d7e4ff;
+}
+html:not([data-theme="dark"]) .photoset-view-tabs .tab[aria-current="page"] {
+  background: #4c46b5;
+  border-color: #4c46b5;
+  color: #fff;
+}
