@@ -224,6 +224,8 @@ body::after {
 
 .header-menu-panel {
   position: absolute;
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
   top: calc(100% + 8px);
   right: 0;
   width: min(320px, calc(100vw - 24px));

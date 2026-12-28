@@ -79,3 +79,10 @@ legend { padding:0; font-weight:600; font-size:14px; margin-bottom:10px }
 .donations[open] summary { margin-bottom:12px }
 .markdown img { max-width:100%; height:auto }
 .markdown a { text-decoration:underline }
+.address {
+  display:flex; align-items:center; margin-top:5px; padding-left:10px;
+  border:1px solid #cedaf5; background:#f8fbff; border-radius:12px; color:#586684;
+}
+.address input[name=slug] { min-width:0; padding-left:2px; border:none; margin:0; color:#1f2e4a }
+.address:focus-within { outline:2px solid #5149cd }
+.address input:focus { outline:none }

@@ -48,7 +48,7 @@ class SocialTests(unittest.TestCase):
         self.owner_id = 1
         self.owner = TestClient(app)
         self.guest = TestClient(app)
-        self.profile = dict(action="profile", nick="Лиса", card_public="on", list_public="on",
+        self.profile = dict(action="profile", nick="Лиса", slug="лиса", card_public="on", list_public="on",
                             telegram="https://t.me/example", token=token(self.owner.get(EDITOR)))
         self.assertEqual(self.owner.post(EDITOR, data=self.profile, files=picture()).status_code, 200)
 
@@ -79,7 +79,7 @@ class SocialTests(unittest.TestCase):
         self.assertIn("уже недоступен", self.guest.post(path, data=payload).text)
         data.update(id=path.split("/")[-2], action="given")
         self.owner_id = 2
-        self.owner.post(EDITOR, data=dict(self.profile, nick="Друг"))
+        self.owner.post(EDITOR, data=dict(self.profile, nick="Друг", slug="друг"))
         self.assertEqual(self.owner.post(EDITOR, data=data).status_code, 404)
         self.owner_id = 1
         self.owner.post(EDITOR, data=data)
@@ -111,3 +111,18 @@ class SocialTests(unittest.TestCase):
         card = self.guest.get("/v/лиса").text
         for hidden in ("Спасибо", "Инфо для донатов", "Привет!", *TAGS):
             self.assertNotIn(hidden, card)
+
+    def test_public_name_is_independent_of_address(self):
+        data = dict(self.profile, nick="Ансо ✦ Белая лиса", slug="Anso")
+        self.assertEqual(self.owner.post(EDITOR, data=data).status_code, 200)
+        self.assertEqual(self.guest.get("/v/лиса").status_code, 404)
+        data["nick"] = "Лиса и волк"
+        self.owner.post(EDITOR, data=data)
+        for path in ("/v/anso", "/w/anso"):
+            response = self.guest.get(path)
+            self.assertIn("Лиса и волк", response.text)
+            self.assertIn('/static/favicon.ico', response.text)
+        invalid = self.owner.post(EDITOR, data=dict(data, slug="two words"))
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn('value="two words"', invalid.text)
+        self.assertEqual(self.guest.get("/v/anso").status_code, 200)

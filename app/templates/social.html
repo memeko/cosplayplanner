@@ -3,9 +3,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 {% set editing = mode == 'edit' %}
-{% set contacts = page.contacts if page else {} %}
+{% set values = draft or page %}
+{% set contacts = draft or (page.contacts if page else {}) %}
+{% set selected_tags = draft.getlist('tags') if draft else contacts.get('tags',[]) %}
 {% set title = 'Визитка и вишлист' if editing else ('Вишлист · ' if mode == 'list' else '') ~ page.nick %}
 <title>{{ title }} · Cosplay Planner</title>
+<link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
 <link rel="stylesheet" href="/static/social.css">
 <script defer src="/static/social.js"></script>
 {% macro security() %}<input type="hidden" name="token" value="{{ token }}">{% endmacro %}
@@ -33,15 +37,19 @@
 {% endif %}
 <form method="post" enctype="multipart/form-data" class="panel">
 {{ security() }}
-<label>Публичный ник<input name="nick" required maxlength="50" value="{{ page.nick if page else suggested }}"></label>
-<small>Ник задаёт адрес обеих страниц. При смене ника прежние ссылки перестанут работать.</small>
+<label>Публичный ник
+<input name="nick" required maxlength="50" placeholder="Ансо ✦ Белая лиса" value="{{ values.nick if values else suggested }}"></label>
+<small>Имя на визитке и вишлисте. Можно использовать кириллицу, пробелы и символы.</small>
+<label class="intro">Адрес визитки
+<span class="address"><span>cosplay-planner.ru/v/</span><input name="slug" required maxlength="50" autocapitalize="none" spellcheck="false" placeholder="anso" value="{{ values.slug if values else '' }}" aria-describedby="address-help" {% if not values %}data-suggest{% endif %}></span></label>
+<small id="address-help">Буквы, цифры, точка, дефис или подчёркивание. Эта же часть адреса используется для вишлиста после /w/. При смене адреса обе старые ссылки перестанут работать.</small>
 <label class="intro">О себе / Приветствие
 <textarea name="about" rows="3" maxlength="3000" placeholder="Расскажите, кого косплеите и какие проекты вам интересны">{{ contacts.get('about','') }}</textarea></label>
 <fieldset>
 <legend>Теги на визитке</legend>
 <div class="badges">
 {% for tag in tags %}
-<label><input type="checkbox" name="tags" value="{{ tag }}" {{ 'checked' if tag in contacts.get('tags',[]) }}><span>{{ tag }}</span></label>
+<label><input type="checkbox" name="tags" value="{{ tag }}" {{ 'checked' if tag in selected_tags }}><span>{{ tag }}</span></label>
 {% endfor %}
 </div>
 </fieldset>
@@ -66,8 +74,8 @@
 </details>
 <p>Опубликованные страницы доступны всем без регистрации. Если открыты обе, они ссылаются друг на друга.</p>
 <div class="row">
-<label><input type="checkbox" name="card_public" {{ 'checked' if page and page.card_public }}> Открыть визитку</label>
-<label><input type="checkbox" name="list_public" {{ 'checked' if page and page.list_public }}> Открыть вишлист</label>
+<label><input type="checkbox" name="card_public" {{ 'checked' if values and values.card_public }}> Открыть визитку</label>
+<label><input type="checkbox" name="list_public" {{ 'checked' if values and values.list_public }}> Открыть вишлист</label>
 <button name="action" value="profile">Сохранить</button></div>
 </form>
 {% if page %}

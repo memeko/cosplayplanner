@@ -41,3 +41,15 @@ if (filters) {
   filters.addEventListener('input', refresh)
   refresh()
 }
+
+const address = document.querySelector('input[name="slug"][data-suggest]')
+if (address) {
+  const nick = address.form.elements.nick
+  const suggest = () => {
+    address.value = nick.value.toLowerCase().trim().replace(/[^\p{L}\p{N}_.-]+/gu, '-')
+      .replace(/^-+|-+$/g, '').slice(0, 50)
+  }
+  if (!address.value) suggest()
+  nick.addEventListener('input', suggest)
+  address.addEventListener('input', () => nick.removeEventListener('input', suggest), {once: true})
+}

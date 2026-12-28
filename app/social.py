@@ -102,7 +102,8 @@ def social_router(templates, current_user, compress):
         try:
             if action == "profile":
                 nick = field(form, "nick", 50, True)
-                if not re.fullmatch(r"[\w.-]+", nick) or nick in (".", ".."):
+                slug = field(form, "slug", 50).lower()
+                if not re.fullmatch(r"[\w.-]+", slug) or slug in (".", ".."):
                     raise ValueError("Для адреса используйте буквы, цифры, точку, дефис или подчёркивание.")
                 contacts = {}
                 for key in FIELDS:
@@ -115,7 +116,7 @@ def social_router(templates, current_user, compress):
                 if page is None:
                     page = SocialPage(user_id=user.id)
                     db.add(page)
-                page.nick, page.slug = nick, nick.lower()
+                page.nick, page.slug = nick, slug
                 contacts["about"] = field(form, "about", 3000)
                 contacts["donations"] = field(form, "donations", 10000)
                 contacts["show_donations"] = "show_donations" in form
@@ -128,7 +129,7 @@ def social_router(templates, current_user, compress):
                 if cover or "remove" in form:
                     page.cover = cover
             elif not page:
-                raise ValueError("Сначала сохраните ник.")
+                raise ValueError("Сначала сохраните ник и адрес визитки.")
             elif action == "add":
                 picture = photo(form, 720)
                 if not picture:
@@ -154,9 +155,10 @@ def social_router(templates, current_user, compress):
         except (ValueError, IntegrityError) as exc:
             db.rollback()
             page = db.get(SocialPage, user.id)
-            message = "Этот ник уже занят." if isinstance(exc, IntegrityError) else str(exc)
+            message = "Этот адрес визитки уже занят. Выберите другой адрес." if isinstance(exc, IntegrityError) else str(exc)
             return render(request, "edit", page, wishes(db, page), error=message,
-                          suggested=user.cosplay_nick or "", status=400)
+                          suggested=user.cosplay_nick or "", status=400,
+                          draft=form if action == "profile" else None)
         return RedirectResponse(EDITOR + ("?saved=1" if action == "profile" else "#gifts"), 303)
 
     def public(db, nick, flag):
