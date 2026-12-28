@@ -286,7 +286,7 @@
         <article class="timeline-entry">
           <div class="timeline-card">
             <div class="row-between">
-              <a href="/cosplan/{{ item.card_id }}"><strong>{{ item.card_name }}</strong></a>
+              <a href="{{ item.card_url }}"><strong>{{ item.card_name }}</strong></a>
               <span class="chip">{{ item.deadline.strftime('%d-%m-%Y') if item.deadline else "Без дедлайна" }}</span>
             </div>
             <p>{{ item.text }}</p>

@@ -154,6 +154,11 @@ class CosplanFeatureTests(unittest.TestCase):
         self.assertIn("plan_filter=no_photoset", template)
         self.assertIn("Без фотосета", template)
 
+    def test_in_progress_timeline_uses_item_card_url(self) -> None:
+        template = Path("app/templates/in_progress.html").read_text(encoding="utf-8")
+        self.assertIn('href="{{ item.card_url }}"', template)
+        self.assertNotIn('href="/cosplan/{{ item.card_id }}"', template)
+
     def test_coproplayer_fields_are_in_the_main_form_section(self) -> None:
         template = Path("app/templates/cosplan_form.html").read_text(encoding="utf-8")
         main_section = template.index('<section class="box">', template.index('<form method="post"'))
