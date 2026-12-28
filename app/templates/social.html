@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+{% set editing = mode == 'edit' %}
+{% set contacts = page.contacts if page else {} %}
+{% set title = 'Визитка и вишлист' if editing else ('Вишлист · ' if mode == 'list' else '') ~ page.nick %}
+<title>{{ title }} · Cosplay Planner</title>
+<link rel="stylesheet" href="/static/social.css">
+<script defer src="/static/social.js"></script>
+{% macro security() %}<input type="hidden" name="token" value="{{ token }}">{% endmacro %}
+{% macro notes() %}
+<footer>
+{% if contacts.instagram %}<p>* Instagram принадлежит Meta Platforms Inc., деятельность которой признана экстремистской и запрещена в РФ.</p>{% endif %}
+{% if contacts.twitter %}<p>** Доступ к Twitter (X) ограничен в РФ.</p>{% endif %}
+</footer>
+{% endmacro %}
+<main class="{{ mode }}">
+<nav><a href="/"><img width="32" height="32" src="/static/icon-192.png" alt=""> Cosplay Planner</a>
+{% if editing %}<a href="/profile">В профиль</a>
+{% elif mode == 'list' and page.card_public %}<a href="/v/{{ page.slug }}">Визитка ↗</a>{% endif %}</nav>
+{% if editing %}
+<h1>{{ title }}</h1>
+{% if error %}<p role="alert">{{ error }}</p>{% elif request.query_params.get('saved') %}<p role="status">Настройки сохранены</p>{% endif %}
+{% if page %}
+<section>
+{% for prefix,label,visible in [('v','Визитка',page.card_public),('w','Вишлист',page.list_public)] %}
+<div class="row"><strong>{{ label }}</strong>
+{% if visible %}<a href="/{{ prefix }}/{{ page.slug }}">cosplay-planner.ru/{{ prefix }}/{{ page.slug }} ↗</a><button class="light copy">Скопировать</button>
+{% else %}<small>Скрыто</small>{% endif %}</div>
+{% endfor %}
+</section>
+{% endif %}
+<form method="post" enctype="multipart/form-data" class="panel">
+{{ security() }}
+<label>Публичный ник<input name="nick" required maxlength="50" value="{{ page.nick if page else suggested }}"></label>
+<small>Ник задаёт адрес обеих страниц. При смене ника прежние ссылки перестанут работать.</small>
+<label class="intro">О себе / Приветствие
+<textarea name="about" rows="3" maxlength="3000" placeholder="Расскажите, кого косплеите и какие проекты вам интересны">{{ contacts.get('about','') }}</textarea></label>
+<fieldset>
+<legend>Теги на визитке</legend>
+<div class="badges">
+{% for tag in tags %}
+<label><input type="checkbox" name="tags" value="{{ tag }}" {{ 'checked' if tag in contacts.get('tags',[]) }}><span>{{ tag }}</span></label>
+{% endfor %}
+</div>
+</fieldset>
+<details class="donations">
+<summary>Инфо для донатов</summary>
+<label><input type="checkbox" name="show_donations" {{ 'checked' if contacts.show_donations }}> Показывать на визитке</label>
+<label class="intro">Текст в Markdown
+<textarea name="donations" maxlength="10000" rows="5" placeholder="**Спасибо за поддержку!**&#10;[Поддержать на Бусти](https://boosty.to/...)">{{ contacts.get('donations','') }}</textarea></label>
+<small>Гости увидят свёрнутый блок. Снимите галочку, чтобы скрыть его и сохранить текст.</small>
+</details>
+<details {{ 'open' if not page or error }}>
+<summary>Обложка, контакты и ссылки</summary>
+{% if page and page.cover %}<img class="cover" src="/profile/social/image/{{ page.slug }}/cover" alt="Обложка"><label><input type="checkbox" name="remove"> Убрать обложку</label>{% endif %}
+<label>Фото в шапке визитки · до 10 МБ<input type="file" name="photo" accept="image/*"></label>
+<p>На визитке видны только заполненные поля. Для соцсетей вставьте полную ссылку на профиль.</p>
+<div class="fields">
+{% for key,label in fields.items() %}
+<label>{{ label }}<input name="{{ key }}" type="{{ 'text' if key == 'contact' else 'email' if key == 'email' else 'url' }}" maxlength="1000" value="{{ contacts.get(key,'') }}" placeholder="{{ 'Как с вами связаться' if key == 'contact' else 'name@example.com' if key == 'email' else 'https://' }}"></label>
+{% endfor %}
+</div>
+{{ notes() }}
+</details>
+<p>Опубликованные страницы доступны всем без регистрации. Если открыты обе, они ссылаются друг на друга.</p>
+<div class="row">
+<label><input type="checkbox" name="card_public" {{ 'checked' if page and page.card_public }}> Открыть визитку</label>
+<label><input type="checkbox" name="list_public" {{ 'checked' if page and page.list_public }}> Открыть вишлист</label>
+<button name="action" value="profile">Сохранить</button></div>
+</form>
+{% if page %}
+<section id="gifts">
+<h2>Добавить желание</h2>
+<form method="post" enctype="multipart/form-data">
+{{ security() }}
+<div class="fields">
+<label>Название<input name="title" required maxlength="100"></label>
+<label>Рубрика<input name="category" required list="categories" maxlength="60" placeholder="Выберите или создайте"></label>
+<datalist id="categories">{% for category in items|map(attribute='category')|unique %}<option value="{{ category }}">{% endfor %}</datalist>
+<label>Примерная цена, ₽<input name="price" type="number" min="0" max="999999999"></label>
+<label>Ссылка на товар<input type="url" name="link" maxlength="1000" placeholder="https://"></label>
+<label>Фото · до 10 МБ<input type="file" accept="image/*" name="photo" required></label>
+<button name="action" value="add">Добавить в вишлист</button>
+</div>
+</form>
+</section>
+{% endif %}
+{% elif mode == 'card' %}
+<section class="business">
+{% if page.cover %}<img class="cover" src="/profile/social/image/{{ page.slug }}/cover" alt="">{% endif %}
+<h1>{{ page.nick }}</h1>
+{% if contacts.tags %}
+<div class="badges">{% for tag in contacts.tags %}<span>{{ tag }}</span>{% endfor %}</div>
+{% endif %}
+{% if contacts.about %}<p class="greeting">{{ contacts.about }}</p>{% endif %}
+{% if contacts.show_donations and contacts.donations %}
+<details class="donations">
+<summary>Инфо для донатов</summary>
+<div class="markdown">{{ contacts.donations|render_markdown }}</div>
+</details>
+{% endif %}
+{% if page.list_public %}<a class="primary" href="/w/{{ page.slug }}">Мой вишлист ↗</a>{% endif %}
+{% for key,value in contacts.items() if key in fields %}
+{% if key == 'contact' %}<p>{{ value }}</p>
+{% else %}<a class="channel" href="{{ 'mailto:' ~ value if key == 'email' else value }}" rel="nofollow noreferrer">{{ value if key == 'email' else fields[key] }} <span>↗</span></a>{% endif %}
+{% endfor %}
+</section>
+{{ notes() }}
+{% else %}
+<h1>{{ title }}</h1>
+{% set result = request.query_params.get('result') %}
+{% if result in ['ok','taken'] %}<p role="status">{{ 'Вы забронировали подарок.' if result == 'ok' else 'Этот подарок уже недоступен.' }}</p>{% endif %}
+{% endif %}
+{% if mode != 'card' and page %}
+{% if items %}
+<section id="filters" class="fields">
+<label>Рубрика<select id="category"><option value="">Все рубрики</option>{% for category in items|map(attribute='category')|unique(case_sensitive=true) %}<option>{{ category }}</option>{% endfor %}</select></label>
+<label>Цена от, ₽<input id="low" type="number" min="0" placeholder="0"></label>
+<label>Цена до, ₽<input id="high" type="number" min="0" placeholder="Любая"></label>
+<label>Сортировка<select id="order"><option value="category">По рубрикам</option><option value="asc">Сначала дешевле</option><option value="desc">Сначала дороже</option></select></label>
+</section>
+<div id="tiles">
+{% for item in items %}
+<article class="{{ item.state }}" data-category="{{ item.category }}" data-price="{{ item.price if item.price is not none else '' }}">
+{% if item.link %}<a href="{{ item.link }}" target="_blank" rel="nofollow noopener noreferrer">{% endif %}
+<div class="picture"><img loading="lazy" src="/profile/social/image/{{ page.slug }}/{{ item.id }}" alt="{{ item.title }}">
+{% if item.state != 'free' %}<b>{{ states[item.state] }}</b>{% endif %}</div>
+<small>{{ item.category }}</small>
+<h3>{{ item.title }}{{ ' ↗' if item.link }}</h3>
+{% if item.link %}</a>{% endif %}
+<strong>{{ '≈ {:,} ₽'.format(item.price).replace(',', ' ') if item.price is not none else 'Цена не указана' }}</strong>
+{% if editing %}
+<form method="post">{{ security() }}<input type="hidden" name="id" value="{{ item.id }}">
+{% if item.state != 'given' %}<button name="action" value="given">Подарили</button>{% endif %}
+{% if item.state != 'free' %}<button class="light" name="action" value="free">{{ 'Снять бронь' if item.state == 'reserved' else 'Вернуть' }}</button>{% endif %}
+<button class="light" name="action" value="delete" data-confirm="Удалить подарок?">Удалить</button></form>
+{% elif item.state == 'free' %}
+<form action="/w/{{ page.slug }}/{{ item.id }}/reserve" method="post">{{ security() }}
+<button data-confirm="Забронировать подарок? Снять бронь сможет только владелец вишлиста.">Бронь</button></form>
+{% endif %}
+</article>
+{% endfor %}
+</div>
+<p hidden id="empty">По этим условиям ничего не найдено.</p>
+{% else %}<section>В вишлисте пока нет желаний.</section>{% endif %}
+{% endif %}
+</main>
+</html>

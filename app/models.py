@@ -7,12 +7,13 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
     func,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 
 from .database import Base
 
@@ -1773,3 +1774,28 @@ class CommunityMaterialPlaceComment(Base):
 
     place = relationship("CommunityMaterialPlace", back_populates="comments")
     user = relationship("User", back_populates="community_material_place_comments")
+
+
+class SocialPage(Base):
+    __tablename__ = "social_pages"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    nick = Column(String(50), nullable=False)
+    slug = Column(String(50), unique=True, nullable=False)
+    contacts = Column(JSON, nullable=False, default=dict)
+    card_public = Column(Boolean, nullable=False, default=False)
+    list_public = Column(Boolean, nullable=False, default=False)
+    cover = deferred(Column(LargeBinary))
+
+
+class Wish(Base):
+    __tablename__ = "wishes"
+
+    id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, ForeignKey("social_pages.user_id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(100), nullable=False)
+    category = Column(String(60), nullable=False)
+    price = Column(Integer)
+    link = Column(String(1000))
+    photo = deferred(Column(LargeBinary, nullable=False))
+    state = Column(String(12), nullable=False, default="free")

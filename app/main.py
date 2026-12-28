@@ -66,6 +66,7 @@ from .cosplay2_parser import (
 )
 from .cosplay2_status import Cosplay2Client, parse_public_profile_reference, status_label
 from .database import Base, SessionLocal, engine, get_db
+from .social import social_router
 from .models import (
     BotTeamSearchPost,
     CardComment,
@@ -2317,6 +2318,7 @@ async def restrict_smm_manager_scope(request: Request, call_next):
         }
         or path.startswith("/static/")
         or path.startswith("/profile")
+        or path.startswith(("/v/", "/w/"))
         or path.startswith("/admin/")
         or path.startswith("/my-calendar/content")
         or path.startswith("/oauth/")
@@ -49040,3 +49042,6 @@ def photo_contest_award_verification(
             else "Дата не указана"
         ),
     )
+
+
+app.include_router(social_router(templates, current_user, compress_image_to_webp))
