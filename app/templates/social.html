@@ -25,6 +25,7 @@
 {% elif mode == 'list' and page.card_public %}<a href="/v/{{ page.slug }}">Визитка ↗</a>{% endif %}</nav>
 {% if editing %}
 <h1>{{ title }}</h1>
+<a class="channel" href="#pickup-settings">Адреса пунктов выдачи <span>↓</span></a>
 {% if error %}<p role="alert">{{ error }}</p>{% elif request.query_params.get('saved') %}<p role="status">Настройки сохранены</p>{% endif %}
 {% if page %}
 <section>
@@ -75,15 +76,15 @@
 <h2 class="wishlist-heading">Вишлист</h2>
 <label>Приветствие в вишлисте
 <textarea name="wishlist_intro" rows="3" maxlength="3000" placeholder="Расскажите, чему будете рады">{{ contacts.get('wishlist_intro','') }}</textarea></label>
-<details class="donations" {{ 'open' if error and contacts.accept_gifts }}>
-<summary>Анонимный подарок</summary>
+<div class="donations" id="pickup-settings">
+<h3>Адреса пунктов выдачи для анонимных подарков</h3>
 <label><input type="checkbox" name="accept_gifts" {{ 'checked' if contacts.accept_gifts }}> Принимать анонимные подарки</label>
 <p>Укажите город и адрес хотя бы одного пункта выдачи. При включении блока адреса увидят все гости открытого вишлиста. Домашний адрес указывать не нужно.</p>
 {% for key, name in points.items() %}
 <label>Пункт {{ name }}<input name="{{ key }}" maxlength="300" value="{{ contacts.get(key,'') }}" placeholder="Город, улица, дом"></label>
 {% endfor %}
 <small>Когда даритель пришлёт QR-код, откройте <a href="/pigeons">«Голуби»</a> и найдите сообщение от «Неизвестного дарителя».</small>
-</details>
+</div>
 <p>Опубликованные страницы доступны всем без регистрации. Если открыты обе, они ссылаются друг на друга.</p>
 <div class="row">
 <label><input type="checkbox" name="card_public" {{ 'checked' if values and values.card_public }}> Открыть визитку</label>
@@ -130,6 +131,9 @@
 {{ notes() }}
 {% else %}
 <h1>{{ title }}</h1>
+{% if request.session.get('user_id') == page.user_id %}
+<a class="channel" href="/profile/social#pickup-settings">Настроить адреса пунктов выдачи <span>→</span></a>
+{% endif %}
 {% set result = request.query_params.get('result') %}
 {% if contacts.wishlist_intro %}<section class="greeting">{{ contacts.wishlist_intro }}</section>{% endif %}
 {% if gift_error %}<p role="alert">{{ gift_error }}</p>{% endif %}

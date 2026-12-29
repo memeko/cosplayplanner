@@ -191,3 +191,20 @@ class SocialTests(unittest.TestCase):
         self.assertEqual(self.guest.post(path, data=form, files=files).status_code, 400)
         self.owner.post(f"/delete/{note['id']}", headers={"X-Requested-With": "XMLHttpRequest"})
         self.assertEqual(self.owner.get(qr_url).status_code, 404)
+
+    def test_pickup_settings_visible_to_owner_before_enabling_gifts(self):
+        from fastapi import Request
+
+        @self.owner.app.get("/test-owner")
+        def login_owner(request: Request):
+            request.session["user_id"] = 1
+            return {}
+
+        self.owner.get("/test-owner")
+        link = 'href="/profile/social#pickup-settings"'
+        self.assertIn(link, self.owner.get("/w/лиса").text)
+        self.assertNotIn(link, self.guest.get("/w/лиса").text)
+        editor = self.owner.get(EDITOR).text
+        block = editor.split('id="pickup-settings">')[1].split("</div>")[0]
+        self.assertIn('name="ozon"', block)
+        self.assertIn('name="wildberries"', block)
