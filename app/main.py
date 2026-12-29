@@ -49,7 +49,8 @@ from passlib.context import CryptContext
 from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 from sqlalchemy import String, and_, cast, delete, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Session, contains_eager
+from itertools import groupby
+from sqlalchemy.orm import Session, contains_eager, load_only
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -3050,6 +3051,27 @@ def can_manage_project_board_post(user: User | None, post: ProjectSearchPost | N
     return user_is_special(user)
 
 
+def nick_sound_key(value: str) -> str:
+    return "".join(ch for ch in value.casefold() if ch.isalnum()).translate(CYRILLIC_TO_LATIN_FESTIVAL)
+
+
+def other_aliases(db: Session, exclude_id: int | None = None):
+    stmt = select(User.username, User.cosplay_nick)
+    if exclude_id is not None:
+        stmt = stmt.where(User.id != exclude_id)
+    for pair in db.execute(stmt.execution_options(yield_per=500)):
+        for raw in pair:
+            alias = normalize_username(raw)
+            if alias:
+                yield alias
+
+
+def registration_conflict(db: Session, username: str, email: str) -> bool:
+    key = normalize_username(username).casefold()
+    return (not key or db.scalar(select(User.id).where(User.email == email)) is not None
+            or any(alias.casefold() == key for alias in other_aliases(db)))
+
+
 def usernames_match(left: str | None, right: str | None) -> bool:
     left_value = normalize_username(left).casefold()
     right_value = normalize_username(right).casefold()
@@ -3399,8 +3421,22 @@ def sync_user_alias_references(
     if old_alias_keys == new_alias_keys:
         return
 
-    cards = db.execute(select(CosplanCard)).scalars().all()
-    for card in cards:
+    first_nick = not normalize_username(old_cosplay_nick) and normalize_username(old_username) == new_username
+    # Adding a display name leaves all username-based references valid.
+    fields = [CosplanCard.coproplayers_json]
+    if not first_nick:
+        fields.extend([CosplanCard.project_leader, CosplanCard.coproplayer_nicks_json,
+                       CosplanCard.project_characters_json])
+    cards = select(CosplanCard).options(load_only(*fields)).execution_options(yield_per=200)
+    for card in db.scalars(cards):
+        aliases = as_list(card.coproplayers_json)
+        if any(alias_matches_value(str(value), old_alias_keys) for value in aliases):
+            card.coproplayers_json = replace_aliases_in_list(
+                aliases, alias_keys=old_alias_keys, replacement=new_preferred_alias,
+            )
+        if first_nick:
+            continue
+
         if alias_matches_value(card.project_leader, old_alias_keys):
             card.project_leader = new_username
 
@@ -3411,14 +3447,6 @@ def sync_user_alias_references(
         )
         if next_coproplayer_nicks != as_list(card.coproplayer_nicks_json):
             card.coproplayer_nicks_json = next_coproplayer_nicks
-
-        next_coproplayer_aliases = replace_aliases_in_list(
-            as_list(card.coproplayers_json),
-            alias_keys=old_alias_keys,
-            replacement=new_preferred_alias,
-        )
-        if next_coproplayer_aliases != as_list(card.coproplayers_json):
-            card.coproplayers_json = next_coproplayer_aliases
 
         next_project_characters: list[Any] = []
         project_characters_changed = False
@@ -3437,34 +3465,35 @@ def sync_user_alias_references(
         if project_characters_changed:
             card.project_characters_json = next_project_characters
 
-    progress_rows = db.execute(select(InProgressCard)).scalars().all()
-    for progress in progress_rows:
-        next_task_rows: list[Any] = []
-        task_rows_changed = False
-        for raw_item in as_list(progress.task_rows_json):
-            if not isinstance(raw_item, dict):
-                next_task_rows.append(raw_item)
-                continue
-            item = dict(raw_item)
-            assignee_raw = str(item.get("assignee") or item.get("responsible") or "").strip()
-            if alias_matches_value(assignee_raw, old_alias_keys):
-                item["assignee"] = new_username
-                if "responsible" in item:
-                    item["responsible"] = new_username
-                task_rows_changed = True
-            next_task_rows.append(item)
-        if task_rows_changed:
-            progress.task_rows_json = next_task_rows
+    if not first_nick:
+        progress_rows = db.execute(select(InProgressCard)).scalars().all()
+        for progress in progress_rows:
+            next_task_rows: list[Any] = []
+            task_rows_changed = False
+            for raw_item in as_list(progress.task_rows_json):
+                if not isinstance(raw_item, dict):
+                    next_task_rows.append(raw_item)
+                    continue
+                item = dict(raw_item)
+                assignee_raw = str(item.get("assignee") or item.get("responsible") or "").strip()
+                if alias_matches_value(assignee_raw, old_alias_keys):
+                    item["assignee"] = new_username
+                    if "responsible" in item:
+                        item["responsible"] = new_username
+                    task_rows_changed = True
+                next_task_rows.append(item)
+            if task_rows_changed:
+                progress.task_rows_json = next_task_rows
 
-    festivals = db.execute(select(Festival)).scalars().all()
-    for festival in festivals:
-        next_coproplayers = replace_aliases_in_list(
-            as_list(festival.going_coproplayers_json),
-            alias_keys=old_alias_keys,
-            replacement=new_username,
-        )
-        if next_coproplayers != as_list(festival.going_coproplayers_json):
-            festival.going_coproplayers_json = next_coproplayers
+        festivals = db.execute(select(Festival)).scalars().all()
+        for festival in festivals:
+            next_coproplayers = replace_aliases_in_list(
+                as_list(festival.going_coproplayers_json),
+                alias_keys=old_alias_keys,
+                replacement=new_username,
+            )
+            if next_coproplayers != as_list(festival.going_coproplayers_json):
+                festival.going_coproplayers_json = next_coproplayers
 
     project_posts = db.execute(
         select(ProjectSearchPost).where(ProjectSearchPost.user_id == user.id)
@@ -3494,32 +3523,32 @@ def sync_user_alias_references(
         if alias_matches_value(master_row.customer_name, old_alias_keys):
             master_row.customer_name = f"@{new_preferred_alias}"
 
-    option_groups = {"project_leader", "coproplayer_nick", "coproplayer"}
-    options = db.execute(
-        select(UserOption).where(UserOption.group.in_(option_groups))
-    ).scalars().all()
-    for option in options:
-        if not alias_matches_value(option.value, old_alias_keys):
-            continue
-        replacement = new_preferred_alias if option.group == "coproplayer" else new_username
-        option.value = replacement
-
-    dedupe_rows = db.execute(
+    option_groups = {"coproplayer"}
+    if not first_nick:
+        option_groups.update({"project_leader", "coproplayer_nick"})
+    options = (
         select(UserOption)
         .where(UserOption.group.in_(option_groups))
         .order_by(UserOption.user_id, UserOption.group, UserOption.id)
-    ).scalars().all()
-    seen_option_keys: set[tuple[int, str, str]] = set()
-    for option in dedupe_rows:
-        normalized_value = normalize_username(option.value).casefold()
-        dedupe_key = (int(option.user_id), str(option.group), normalized_value)
-        if not normalized_value:
-            db.delete(option)
+        .execution_options(yield_per=200)
+    )
+    # Keep an existing target in preference to renaming another row onto it.
+    # SQLAlchemy can issue UPDATE before DELETE under uq_user_option_value.
+    for (_, group), rows in groupby(db.scalars(options), key=lambda row: (row.user_id, row.group)):
+        replacement = new_preferred_alias if group == "coproplayer" else new_username
+        target_key = replacement.casefold()
+        candidates = []
+        for row in rows:
+            key = normalize_username(row.value).casefold()
+            if key in old_alias_keys or key == target_key:
+                candidates.append(row)
+        if not any(alias_matches_value(row.value, old_alias_keys) for row in candidates):
             continue
-        if dedupe_key in seen_option_keys:
-            db.delete(option)
-            continue
-        seen_option_keys.add(dedupe_key)
+        keeper = next((row for row in candidates if row.value == replacement), candidates[0])
+        for row in candidates:
+            if row is not keeper:
+                db.delete(row)
+        keeper.value = replacement
 
 
 def user_matches_alias(user: User, alias: str | None) -> bool:
@@ -20111,9 +20140,8 @@ def build_unique_username(db: Session, preferred: str, fallback_seed: str) -> st
 
     candidate = base
     counter = 2
-    while db.execute(
-        select(User.id).where(or_(User.username == candidate, User.cosplay_nick == candidate))
-    ).first() is not None:
+    taken = {alias.casefold() for alias in other_aliases(db)}
+    while candidate.casefold() in taken:
         suffix = f"_{counter}"
         candidate = f"{base[: max(1, 100 - len(suffix))]}{suffix}"
         counter += 1
@@ -23018,14 +23046,7 @@ async def register_submit(request: Request, db: Session = Depends(get_db)):
         add_flash(request, "Секретный код для ботов должен быть не короче 6 символов.", "error")
         return redirect("/register")
 
-    exists_stmt = select(User).where(
-        or_(
-            User.username == username,
-            User.email == email,
-            User.cosplay_nick == username,
-        )
-    )
-    if db.execute(exists_stmt).scalar_one_or_none():
+    if registration_conflict(db, username, email):
         add_flash(request, "Пользователь с таким логином или email уже существует.", "error")
         return redirect("/register")
 
@@ -23136,8 +23157,7 @@ def validate_registration_form(db: Session, values: dict[str, Any]) -> str:
         return "Пароли не совпадают."
     if values["telegram_secret_code"] and len(str(values["telegram_secret_code"])) < 6:
         return "Секретный код для ботов должен быть не короче 6 символов."
-    exists_stmt = select(User).where(or_(User.username == username, User.email == email, User.cosplay_nick == username))
-    if db.execute(exists_stmt).scalar_one_or_none():
+    if registration_conflict(db, username, email):
         return "Пользователь с таким логином или email уже существует."
     return ""
 
@@ -23259,9 +23279,8 @@ def unique_telegram_site_username(db: Session, telegram_id: str, telegram_userna
         base = f"telegram_{telegram_id}"
     candidate = base
     suffix = 1
-    while db.execute(
-        select(User.id).where(or_(User.username == candidate, User.cosplay_nick == candidate))
-    ).scalar_one_or_none():
+    taken = {alias.casefold() for alias in other_aliases(db)}
+    while candidate.casefold() in taken:
         suffix += 1
         candidate = f"{base[:90]}_{suffix}"
     return candidate
@@ -26042,31 +26061,30 @@ async def profile_update(request: Request, db: Session = Depends(get_db)):
         add_flash(request, "Можно сохранить не более 10 фотографий профиля.", "error")
         return redirect("/profile")
 
-    if username and username != user.username:
-        exists = db.execute(
-            select(User).where(
-                User.id != user.id,
-                or_(User.username == username, User.cosplay_nick == username),
-            )
-        ).scalar_one_or_none()
-        if exists:
-            add_flash(request, "Такой ник уже используется как username или ник косплеера.", "error")
+    changed_username = bool(username and username != user.username)
+    changed_nick = cosplay_nick != old_cosplay_nick
+    similar_nick = False
+    if changed_username or (changed_nick and cosplay_nick):
+        login_key = normalize_username(username).casefold()
+        nick_key = cosplay_nick.casefold()
+        sound_key = nick_sound_key(cosplay_nick) if changed_nick else ""
+        if changed_username and not login_key:
+            add_flash(request, "Введите имя пользователя.", "error")
             return redirect("/profile")
+        for alias in other_aliases(db, user.id):
+            key = alias.casefold()
+            if changed_username and key == login_key:
+                add_flash(request, "Это имя пользователя уже занято. Выберите другое.", "error")
+                return redirect("/profile")
+            if changed_nick and key == nick_key:
+                add_flash(request, "Этот ник уже занят. Выберите другой ник косплеера.", "error")
+                return redirect("/profile")
+            if sound_key and not similar_nick and nick_sound_key(alias) == sound_key:
+                similar_nick = True
+    if changed_username:
         user.username = username
-
-    if cosplay_nick and cosplay_nick != normalize_username(user.cosplay_nick):
-        exists = db.execute(
-            select(User).where(
-                User.id != user.id,
-                or_(User.cosplay_nick == cosplay_nick, User.username == cosplay_nick),
-            )
-        ).scalar_one_or_none()
-        if exists:
-            add_flash(request, "Такой ник косплеера уже используется как username или ник косплеера.", "error")
-            return redirect("/profile")
-        user.cosplay_nick = cosplay_nick
-    elif not cosplay_nick:
-        user.cosplay_nick = None
+    if changed_nick:
+        user.cosplay_nick = cosplay_nick or None
 
     if email and email != user.email:
         exists = db.execute(select(User).where(User.email == email, User.id != user.id)).scalar_one_or_none()
@@ -26114,7 +26132,11 @@ async def profile_update(request: Request, db: Session = Depends(get_db)):
         set_user_option_value(db, user.id, option_group, profile_social_values.get(field_key, ""))
 
     db.commit()
-    add_flash(request, "Профиль обновлён.", "success")
+    if similar_nick:
+        add_flash(request, "Профиль сохранён. У другого пользователя похожий ник. "
+                  "Чтобы вас не перепутали, делитесь ссылкой на свой профиль.", "warning")
+    else:
+        add_flash(request, "Профиль обновлён.", "success")
     return redirect("/profile")
 
 

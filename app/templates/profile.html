@@ -84,12 +84,13 @@
   <form method="post" action="/profile" class="grid one-col">
     <div class="grid two-col">
       <label>
-        Ник
+        Имя пользователя (логин)
         <input type="text" name="username" value="{{ user.username }}" required />
       </label>
       <label>
         Ник косплеера
         <input type="text" name="cosplay_nick" value="{{ user.cosplay_nick or '' }}" placeholder="Например, neko_cos" />
+        <small class="muted">Похожие ники допустимы. Если ник похож на чужой, после сохранения появится предупреждение.</small>
       </label>
       <label>
         Email
