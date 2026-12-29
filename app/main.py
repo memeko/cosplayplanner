@@ -2862,7 +2862,7 @@ async def profile_avatar_upload(
     }
 
 
-def estimate_card_total_and_currency(card: CosplanCard) -> tuple[float, str]:
+def estimate_card_total_and_currency(card: CosplanCard, *, by_currency: dict[str, float] | None = None) -> tuple[float, str]:
     total = 0.0
     currencies: set[str] = set()
     has_unknown = False
@@ -2873,6 +2873,9 @@ def estimate_card_total_and_currency(card: CosplanCard) -> tuple[float, str]:
             return
         total += float(value)
         cleaned = (currency or "").strip().upper()
+        if by_currency is not None:
+            unit = cleaned or "RUB"
+            by_currency[unit] = by_currency.get(unit, 0.0) + float(value)
         if cleaned:
             currencies.add(cleaned)
 
@@ -23766,6 +23769,118 @@ def mobile_logout_api(request: Request) -> dict[str, Any]:
     return {"ok": True}
 
 
+def mobile_shoot_revision(item: Photoset) -> str:
+    values = [item.tasks_json, item.extra_expenses_json, item.props_json]
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+@app.get("/api/mobile/planner")
+def mobile_planner(request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        raise HTTPException(401, "Требуется авторизация")
+    shoots = []
+    for item in accessible_photosets_for_user(db, user.id):
+        shoots.append(dict(
+            id=item.id, title=item.title, fandom=item.fandom, date=photoset_calendar_date(item),
+            start=item.shooting_time_start, end=item.shooting_time_end, studio=item.studio_name,
+            address=item.studio_address, props=item.props_json, tasks=item.tasks_json,
+            refs=item.references_json, expenses=item.extra_expenses_json, costs=photoset_costs(item),
+            revision=mobile_shoot_revision(item),
+        ))
+    rehearsals = [
+        dict(id=e.id, title=card.character_name, date=e.entry_date, time=e.entry_time,
+             place=card.performance_rehearsal_point, status=rehearsal_status_label(e.status),
+             active=e.status in REHEARSAL_ACTIVE_STATUS_SET)
+        for e, card in db.execute(
+            select(RehearsalEntry, CosplanCard).join(CosplanCard, RehearsalEntry.cosplan_card_id == CosplanCard.id)
+            .where(RehearsalEntry.user_id == user.id).order_by(RehearsalEntry.entry_date, RehearsalEntry.entry_time)
+        )
+    ]
+    applications = [
+        dict(id=a.id, title=f.name, nomination=a.nomination, character=a.character_name,
+             status=FESTIVAL_APPLICATION_STATUS_LABELS.get(a.status, a.status), deadline=f.submission_deadline)
+        for a, f in db.execute(
+            select(FestivalApplication, Festival).join(Festival, FestivalApplication.festival_id == Festival.id)
+            .where(FestivalApplication.applicant_user_id == user.id).order_by(FestivalApplication.updated_at.desc())
+        )
+    ]
+    today = datetime.now(SITE_TIMEZONE).date()
+    calls = [
+        dict(id=f.id, title=f.name, deadline=f.submission_deadline, city=f.city, apply=f.accepts_applications)
+        for f in db.scalars(select(Festival).where(
+            Festival.user_id == user.id,
+            or_(Festival.submission_deadline >= today,
+                and_(Festival.submission_deadline.is_(None), Festival.accepts_applications.is_(True),
+                     or_(Festival.event_date.is_(None), Festival.event_date >= today))),
+        ).order_by(Festival.submission_deadline))
+    ]
+    totals = {}
+    for card in db.scalars(select(CosplanCard).where(
+        CosplanCard.user_id == user.id, CosplanCard.is_shared_copy.is_(False),
+        CosplanCard.is_completed.is_(False),
+    )):
+        estimate_card_total_and_currency(card, by_currency=totals)
+    units = [dict(unit=unit, amount=value, limit=get_user_option_value(db, user.id, "planner_limit_" + unit))
+             for unit, value in sorted(totals.items()) if value and re.fullmatch(r"[A-Z]{3}", unit)]
+    return dict(owner=user.id, units=units, shoots=shoots, months=build_budget_month_groups(user, db),
+                rehearsals=rehearsals, applications=applications, calls=calls)
+
+
+@app.post("/api/mobile/planner/limit")
+def mobile_budget_limit(payload: dict[str, Any], request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        raise HTTPException(401, "Требуется авторизация")
+    unit = str(payload.get("unit", ""))
+    amount = str(payload.get("price", "")).replace(",", ".")
+    if not re.fullmatch(r"[A-Z]{3}", unit) or (amount and not re.fullmatch(r"[0-9]{1,10}([.][0-9]{1,2})?", amount)):
+        raise HTTPException(422, "Проверьте лимит и валюту")
+    set_user_option_value(db, user.id, "planner_limit_" + unit, amount)
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/mobile/planner/{shoot_id}")
+def mobile_shoot_change(shoot_id: int, payload: dict[str, Any], request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    if not user:
+        raise HTTPException(401, "Требуется авторизация")
+    item = accessible_photoset(db, user, shoot_id)
+    if not item:
+        raise HTTPException(404, "Нет доступа к фотосету")
+    db.refresh(item, with_for_update=True)
+    if payload.get("revision") != mobile_shoot_revision(item):
+        raise HTTPException(409, "Фотосет изменился. Обновите данные.")
+    action = payload.get("action")
+    name = str(payload.get("name") or "").strip()
+    if action in ("expense", "task") and not 0 < len(name) <= 255:
+        raise HTTPException(422, "Укажите название")
+    if action == "expense":
+        price = str(payload.get("price", "")).replace(",", ".")
+        if not re.fullmatch(r"[0-9]{1,8}(?:[.][0-9]{1,2})?", price) or float(price) <= 0:
+            raise HTTPException(422, "Некорректная сумма")
+        item.extra_expenses_json = [*(item.extra_expenses_json or []), dict(name=name, price=float(price))]
+    elif action == "task":
+        item.tasks_json = [*(item.tasks_json or []), dict(text=name, status=CHECKLIST_STATUS_TODO,
+                                                        done=False, deadline="", tags=["photoset"])]
+    elif action in ("check", "pack"):
+        field = "tasks_json" if action == "check" else "props_json"
+        rows = list(getattr(item, field) or [])
+        index = payload.get("index")
+        done = payload.get("done")
+        if type(index) is not int or not 0 <= index < len(rows) or type(done) is not bool:
+            raise HTTPException(422, "Некорректная отметка")
+        changes = dict(packed=done) if action == "pack" else dict(
+            done=done, status=CHECKLIST_STATUS_DONE if done else CHECKLIST_STATUS_TODO)
+        rows[index] = {**rows[index], **changes}
+        setattr(item, field, rows)
+    else:
+        raise HTTPException(422, "Неизвестное действие")
+    db.commit()
+    return {"ok": True}
+
+
 @app.get("/api/mobile/bootstrap")
 def mobile_bootstrap_api(request: Request, since: str = "", db: Session = Depends(get_db)) -> dict[str, Any]:
     user = current_user(request, db)
@@ -28215,12 +28330,13 @@ async def photoset_props_save(photoset_id: int, request: Request, db: Session = 
     item = accessible_photoset(db, user, photoset_id)
     if not item: return redirect("/cosplan/photosets")
     form = await request.form(); names=list(form.getlist("name")); quantities=list(form.getlist("quantity")); prices=list(form.getlist("price")); images=list(form.getlist("image_url"))
+    packed = form.getlist("packed")
     rows=[]
     for i, value in enumerate(names):
         if not str(value).strip(): continue
         try: quantity=max(1, int(str(quantities[i] if i<len(quantities) else "1")))
         except ValueError: quantity=1
-        rows.append({"name":str(value).strip(),"quantity":quantity,"price":parse_float(str(prices[i] if i<len(prices) else "")) or 0,"image_url":str(images[i] if i<len(images) else "").strip()})
+        rows.append({"packed": i < len(packed) and packed[i] == "1", "name":str(value).strip(),"quantity":quantity,"price":parse_float(str(prices[i] if i<len(prices) else "")) or 0,"image_url":str(images[i] if i<len(images) else "").strip()})
     item.props_json=rows
     db.commit(); add_flash(request,"Реквизит сохранён.","success"); return redirect(f"/cosplan/photosets/{item.id}/props")
 
