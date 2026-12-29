@@ -49,7 +49,7 @@ from passlib.context import CryptContext
 from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 from sqlalchemy import String, and_, cast, delete, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -102,6 +102,7 @@ from .models import (
     FestivalApplication,
     FestivalAnnouncement,
     FestivalNotification,
+    GiftPickup,
     FestivalReview,
     HomeNews,
     InProgressCard,
@@ -16659,20 +16660,13 @@ def send_system_pigeon_notification(
     recipient: User,
     message_body: str,
     sender_alias: str = BIRTHDAY_PIGEON_SYSTEM_ALIAS,
-) -> None:
+) -> FestivalNotification:
     normalized_alias = normalize_username(sender_alias) or BIRTHDAY_PIGEON_SYSTEM_ALIAS
     raw_payload = f"Курлык! (@{normalized_alias}) {message_body.strip()}"
     payload = encrypt_pigeon_message_payload(raw_payload)
-    db.add(
-        FestivalNotification(
-            user_id=recipient.id,
-            from_user_id=None,
-            source_card_id=None,
-            reply_to_notification_id=None,
-            message=payload,
-            is_read=False,
-        )
-    )
+    note = FestivalNotification(user_id=recipient.id, message=payload, is_read=False)
+    db.add(note)
+    return note
 
 
 def mark_pigeon_dialog_as_read(db: Session, user_id: int, chat_user_id: int) -> bool:
@@ -16944,6 +16938,7 @@ def get_latest_unread_pigeon(db: Session, user_id: int) -> dict[str, Any] | None
         project_label = str(parsed.get("project_label") or "").strip()
         forwarded_author_alias = str(parsed.get("forwarded_author_alias") or "").strip()
         sender_user_id = parse_positive_int(str(note.from_user_id or "").strip())
+        gift = not sender_user_id and note.gift is not None
         can_open_chat = bool(sender_user_id)
         chat_url = f"/pigeons?chat={sender_user_id}" if sender_user_id else "/pigeons"
         return {
@@ -16967,7 +16962,8 @@ def get_latest_unread_pigeon(db: Session, user_id: int) -> dict[str, Any] | None
             ),
             "created_at": (note.created_at.isoformat() if note.created_at else ""),
             "can_open_chat": can_open_chat,
-            "chat_url": chat_url,
+            "is_gift": gift,
+            "chat_url": f"/pigeons#gift-{note.id}" if gift else chat_url,
         }
     return None
 
@@ -16976,7 +16972,7 @@ def latest_pigeon_activity_id(db: Session, user_id: int) -> int:
     rows = db.execute(
         select(FestivalNotification)
         .where(
-            FestivalNotification.from_user_id.is_not(None),
+            or_(FestivalNotification.from_user_id.is_not(None), FestivalNotification.gift.has()),
             or_(
                 FestivalNotification.user_id == int(user_id),
                 FestivalNotification.from_user_id == int(user_id),
@@ -22710,6 +22706,11 @@ def pigeons_messenger(request: Request, db: Session = Depends(get_db)):
         "pigeon_messenger.html",
         user=user,
         active_tab="pigeons",
+        gifts=db.scalars(
+            select(GiftPickup).join(FestivalNotification).options(contains_eager(GiftPickup.notification))
+            .where(FestivalNotification.user_id == user.id)
+            .order_by(GiftPickup.notification_id.desc())
+        ).all(),
         chats=dialogs,
         selected_chat=selected_chat,
         selected_chat_user_id=selected_chat_user_id,
@@ -49044,4 +49045,5 @@ def photo_contest_award_verification(
     )
 
 
-app.include_router(social_router(templates, current_user, compress_image_to_webp))
+app.include_router(social_router(templates, current_user, compress_image_to_webp,
+                                 send_system_pigeon_notification, pigeon_secret_fernet))

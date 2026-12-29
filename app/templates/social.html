@@ -72,6 +72,18 @@
 </div>
 {{ notes() }}
 </details>
+<h2 class="wishlist-heading">Вишлист</h2>
+<label>Приветствие в вишлисте
+<textarea name="wishlist_intro" rows="3" maxlength="3000" placeholder="Расскажите, чему будете рады">{{ contacts.get('wishlist_intro','') }}</textarea></label>
+<details class="donations" {{ 'open' if error and contacts.accept_gifts }}>
+<summary>Анонимный подарок</summary>
+<label><input type="checkbox" name="accept_gifts" {{ 'checked' if contacts.accept_gifts }}> Принимать анонимные подарки</label>
+<p>Укажите город и адрес хотя бы одного пункта выдачи. При включении блока адреса увидят все гости открытого вишлиста. Домашний адрес указывать не нужно.</p>
+{% for key, name in points.items() %}
+<label>Пункт {{ name }}<input name="{{ key }}" maxlength="300" value="{{ contacts.get(key,'') }}" placeholder="Город, улица, дом"></label>
+{% endfor %}
+<small>Когда даритель пришлёт QR-код, откройте <a href="/pigeons">«Голуби»</a> и найдите сообщение от «Неизвестного дарителя».</small>
+</details>
 <p>Опубликованные страницы доступны всем без регистрации. Если открыты обе, они ссылаются друг на друга.</p>
 <div class="row">
 <label><input type="checkbox" name="card_public" {{ 'checked' if values and values.card_public }}> Открыть визитку</label>
@@ -119,6 +131,33 @@
 {% else %}
 <h1>{{ title }}</h1>
 {% set result = request.query_params.get('result') %}
+{% if contacts.wishlist_intro %}<section class="greeting">{{ contacts.wishlist_intro }}</section>{% endif %}
+{% if gift_error %}<p role="alert">{{ gift_error }}</p>{% endif %}
+{% if options %}
+<section id="anonymous-gift">
+<details {{ 'open' if gift_error or gift_sent }}>
+<summary>Анонимный подарок</summary>
+{% if gift_sent %}<p role="status">QR-код отправлен в «Голуби» от имени «Неизвестный даритель».</p>{% endif %}
+<ol>
+<li>Выберите пункт выдачи из списка и оформите туда оплаченный заказ.</li>
+<li>Когда заказ будет готов к выдаче, вернитесь сюда и выберите тот же пункт.</li>
+<li>Загрузите картинку с QR-кодом получения. Владелец увидит в «Голубях» только код и выбранный пункт.</li>
+</ol>
+<p>Отправляйте только код выдачи этого подарка. Если код открывает доступ и к другим заказам, не передавайте его.</p>
+<form method="post" action="/w/{{ page.slug }}/gift" enctype="multipart/form-data">
+{{ security() }}
+<fieldset><legend>Пункт выдачи</legend>
+{% for value, label in options.items() %}
+<label class="pickup"><input type="radio" name="point" value="{{ value }}" required {{ 'checked' if options|length == 1 }}> {{ label }}</label>
+{% endfor %}
+</fieldset>
+<label class="intro">QR-код получения · PNG, JPEG или WebP до 5 МБ
+<input type="file" required name="qr" accept="image/png,image/jpeg,image/webp"></label>
+<button data-confirm="Проверьте пункт выдачи. Отправить код владельцу вишлиста?">Отправить анонимно</button>
+</form>
+</details>
+</section>
+{% endif %}
 {% if result in ['ok','taken'] %}<p role="status">{{ 'Вы забронировали подарок.' if result == 'ok' else 'Этот подарок уже недоступен.' }}</p>{% endif %}
 {% endif %}
 {% if mode != 'card' and page %}

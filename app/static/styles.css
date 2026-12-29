@@ -6625,3 +6625,10 @@ html:not([data-theme="dark"]) .photoset-view-tabs .tab[aria-current="page"] {
   border-color: #4c46b5;
   color: #fff;
 }
+
+.gift-qr {
+  display: block;
+  margin: 16px auto;
+  width: min(100%, 380px);
+  image-rendering: pixelated;
+}

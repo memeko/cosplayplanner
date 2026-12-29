@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.database import Base, get_db
-from app.main import compress_image_to_webp, templates
+from app.main import compress_image_to_webp, templates, send_system_pigeon_notification, pigeon_secret_fernet
 from app.models import User
 from app.social import EDITOR, social_router
 
@@ -29,8 +29,10 @@ def token(response):
 class SocialTests(unittest.TestCase):
     def setUp(self):
         engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+        self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         session = sessionmaker(engine)
+        self.session = session
         with session() as db:
             db.add_all(User(id=i, username=str(i), email=f"{i}@private.test", password_hash="x")
                        for i in (1, 2))
@@ -43,8 +45,8 @@ class SocialTests(unittest.TestCase):
         app = FastAPI()
         app.add_middleware(SessionMiddleware, secret_key="test")
         app.dependency_overrides[get_db] = database
-        app.include_router(social_router(templates, lambda req, db: db.get(User, self.owner_id),
-                                         compress_image_to_webp))
+        app.include_router(social_router(templates, lambda req, db: db.get(User, self.owner_id) if self.owner_id else None,
+                                         compress_image_to_webp, send_system_pigeon_notification, pigeon_secret_fernet))
         self.owner_id = 1
         self.owner = TestClient(app)
         self.guest = TestClient(app)
@@ -126,3 +128,66 @@ class SocialTests(unittest.TestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertIn('value="two words"', invalid.text)
         self.assertEqual(self.guest.get("/v/anso").status_code, 200)
+
+    def test_anonymous_gift_delivery(self):
+        import zxingcpp
+        from app.main import get_latest_unread_pigeon, pigeons_messenger, notifications_pigeon_delete
+        from app.models import GiftPickup
+        from fastapi import Request
+
+        @self.owner.app.get("/pigeons")
+        def inbox(request: Request):
+            request.session["user_id"] = 1
+            with self.session() as db:
+                return pigeons_messenger(request, db)
+
+        @self.owner.app.post("/delete/{note_id}")
+        async def remove(note_id: int, request: Request):
+            with self.session() as db:
+                return await notifications_pigeon_delete(note_id, request, db)
+
+        data = dict(self.profile, accept_gifts="on", wishlist_intro="Люблю сюрпризы!",
+                    ozon="Москва, пример 1", wildberries="Москва, пример 2")
+        self.assertEqual(self.owner.post(EDITOR, data=data).status_code, 200)
+        card = self.guest.get("/v/лиса")
+        listing = self.guest.get("/w/лиса")
+        for text in (data["wishlist_intro"], data["ozon"], data["wildberries"]):
+            self.assertIn(text, listing.text)
+            self.assertNotIn(text, card.text)
+        point = re.findall('name="point" value="([^"]+)"', listing.text)[1]
+        form = dict(token=token(listing), point=point)
+        path = "/w/лиса/gift"
+        self.owner_id = None
+        bad = self.guest.post(path, data=form, files={"qr": picture()["photo"]})
+        self.assertEqual(bad.status_code, 400)
+        buffer = io.BytesIO()
+        symbol = zxingcpp.create_barcode("pickup-test", zxingcpp.BarcodeFormat.QRCode)
+        Image.fromarray(symbol.to_image(scale=6)).save(buffer, "PNG")
+        files = {"qr": ("private-name.png", buffer.getvalue(), "image/png")}
+        self.assertIn("QR-код отправлен", self.guest.post(path, data=form, files=files).text)
+        with self.session() as db:
+            note = get_latest_unread_pigeon(db, 1)
+            self.assertEqual(note["sender_alias"], "Неизвестный даритель")
+            self.assertTrue(note["is_gift"])
+            self.assertFalse(note["sender_user_id"])
+            self.assertIsNone(get_latest_unread_pigeon(db, 2))
+            gift = db.get(GiftPickup, note["id"])
+            self.assertIn(data["wildberries"], gift.point)
+            self.assertFalse(gift.encrypted_qr.startswith(b"\x89PNG"))
+        qr_url = f"/pigeons/gifts/{note['id']}/qr"
+        self.assertEqual(self.guest.get(qr_url).status_code, 404)
+        self.owner_id = 2
+        self.assertEqual(self.guest.get(qr_url).status_code, 404)
+        self.owner_id = 1
+        inbox_html = self.owner.get("/pigeons").text
+        self.assertIn(qr_url, inbox_html)
+        self.assertNotIn("private-name", inbox_html)
+        response = self.owner.get(qr_url)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertEqual(zxingcpp.read_barcode(Image.open(io.BytesIO(response.content))).text, "pickup-test")
+        data.pop("accept_gifts")
+        self.owner.post(EDITOR, data=data)
+        self.assertNotIn(data["ozon"], self.guest.get("/w/лиса").text)
+        self.assertEqual(self.guest.post(path, data=form, files=files).status_code, 400)
+        self.owner.post(f"/delete/{note['id']}", headers={"X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(self.owner.get(qr_url).status_code, 404)

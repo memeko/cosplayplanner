@@ -299,10 +299,12 @@
       function updatePopupActions(note) {
         const chatUrl = String(note && note.chat_url ? note.chat_url : "/pigeons");
         const canOpenChat = Boolean(note && note.can_open_chat);
-        currentChatUrl = canOpenChat ? chatUrl : "/pigeons";
+        const isGift = Boolean(note && note.is_gift);
+        currentChatUrl = canOpenChat || isGift ? chatUrl : "/pigeons";
+        openChatBtn.textContent = isGift ? "Открыть подарок" : "Открыть чат";
 
         openChatBtn.href = currentChatUrl;
-        openChatBtn.hidden = !canOpenChat;
+        openChatBtn.hidden = !canOpenChat && !isGift;
 
         replyBtn.href = canOpenChat ? `${currentChatUrl}#pigeon-chat-message-input` : "/pigeons";
         replyBtn.hidden = !canOpenChat;

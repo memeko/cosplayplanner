@@ -7,6 +7,34 @@
 </section>
 <div id="pigeon-live-state" data-latest-id="{{ latest_pigeon_id or 0 }}"></div>
 
+{% if gifts %}
+<section class="box">
+  <h2>Анонимные подарки</h2>
+  <p class="muted">Покажите код сотруднику пункта выдачи. Не открывайте ссылки из чужих QR-кодов.</p>
+  {% for gift in gifts %}
+  <details class="card-expand top-offset" id="gift-{{ gift.notification_id }}">
+    <summary>Неизвестный даритель · {{ gift.notification.created_at.strftime('%d.%m.%Y %H:%M') }} · {{ gift.point }}</summary>
+    <a href="/pigeons/gifts/{{ gift.notification_id }}/qr" target="_blank" rel="noopener">
+      <img class="gift-qr" loading="lazy" src="/pigeons/gifts/{{ gift.notification_id }}/qr" alt="QR-код получения подарка">
+    </a>
+    <form method="post" action="/notifications/pigeon/{{ gift.notification_id }}/delete" onsubmit="return confirm('Удалить сообщение и QR-код подарка?')">
+      <input type="hidden" name="next" value="/pigeons">
+      <button class="btn btn-small btn-danger">Удалить подарок</button>
+    </form>
+  </details>
+  {% endfor %}
+  <script>
+    function openSelectedGift() {
+      if (/^#gift-\d+$/.test(location.hash)) {
+        const gift = document.getElementById(location.hash.slice(1));
+        if (gift) gift.open = true;
+      }
+    }
+    openSelectedGift();
+    window.addEventListener("hashchange", openSelectedGift);
+  </script>
+</section>
+{% endif %}
 <section class="box pigeon-messenger-shell">
   <div class="pigeon-messenger-grid">
     <aside class="pigeon-chat-sidebar">

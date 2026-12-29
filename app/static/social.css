@@ -86,3 +86,10 @@ legend { padding:0; font-weight:600; font-size:14px; margin-bottom:10px }
 .address input[name=slug] { min-width:0; padding-left:2px; border:none; margin:0; color:#1f2e4a }
 .address:focus-within { outline:2px solid #5149cd }
 .address input:focus { outline:none }
+.wishlist-heading { margin-top:24px; padding-top:20px; border-top:1px solid #d7e4ff }
+#anonymous-gift summary { margin:0; font-size:18px }
+#anonymous-gift ol { padding-left:22px }
+#anonymous-gift li + li { margin-top:8px }
+.pickup { display:block; padding:12px; border-radius:12px; background:#f4f7ff; cursor:pointer }
+.pickup + .pickup { margin-top:8px }
+.pickup input { accent-color:#5e5bff }

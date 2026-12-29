@@ -1240,6 +1240,7 @@ class FestivalNotification(Base):
     vk_sent_at = Column(DateTime(timezone=True), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
+    gift = relationship("GiftPickup", back_populates="notification", uselist=False, cascade="all, delete-orphan")
     recipient = relationship("User", back_populates="incoming_notifications", foreign_keys=[user_id])
     sender = relationship("User", back_populates="outgoing_notifications", foreign_keys=[from_user_id])
 
@@ -1799,3 +1800,12 @@ class Wish(Base):
     link = Column(String(1000))
     photo = deferred(Column(LargeBinary, nullable=False))
     state = Column(String(12), nullable=False, default="free")
+
+
+class GiftPickup(Base):
+    __tablename__ = "gift_pickups"
+
+    notification_id = Column(Integer, ForeignKey("festival_notifications.id", ondelete="CASCADE"), primary_key=True)
+    point = Column(String(350), nullable=False)
+    encrypted_qr = deferred(Column(LargeBinary, nullable=False))
+    notification = relationship("FestivalNotification", back_populates="gift")

@@ -10,3 +10,5 @@ Pillow==11.1.0
 cryptography==46.0.5
 bleach==6.2.0
 Telethon==1.45.0
+
+zxing-cpp==3.2.3

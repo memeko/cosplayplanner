@@ -1,17 +1,20 @@
+import hashlib
 import io
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
+import zxingcpp
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
-from PIL import Image
-from sqlalchemy import select, update
+from PIL import Image, ImageOps
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from .models import SocialPage, User, Wish
+from .models import FestivalNotification, GiftPickup, SocialPage, User, Wish
 
 EDITOR = "/profile/social"
 FIELDS = {
@@ -25,6 +28,45 @@ TAGS = (
     "крафтер", "швея", "фотограф", "открыт(а) к сотрудничеству",
 )
 STATES = {"free": "Свободно", "reserved": "Бронь", "given": "Подарили"}
+
+
+POINTS = {"ozon": "Ozon", "wildberries": "Wildberries"}
+
+
+def pickup_options(page):
+    if not page or not page.contacts.get("accept_gifts"):
+        return {}
+    options = {}
+    for key, name in POINTS.items():
+        address = page.contacts.get(key)
+        if address:
+            label = f"{name} · {address}"
+            # Bind an open form to its original recipient and pickup point.
+            value = hashlib.sha256(f"{page.user_id}:{label}".encode()).hexdigest()
+            options[value] = label
+    return options
+
+
+def extract_pickup_qr(upload):
+    if not getattr(upload, "filename", None) or upload.size > 5_000_000:
+        raise ValueError("Выберите изображение до 5 МБ.")
+    try:
+        with Image.open(upload.file, formats=("JPEG", "PNG", "WEBP")) as source:
+            if source.width * source.height > 12_000_000:
+                raise ValueError("Уменьшите изображение до 12 Мп.")
+            codes = zxingcpp.read_barcodes(source.convert("L"), formats=zxingcpp.BarcodeFormat.QRCode)
+    except (Image.DecompressionBombError, OSError, RuntimeError) as exc:
+        raise ValueError("Не удалось прочитать изображение. Загрузите PNG, JPEG или WebP.") from exc
+    if len(codes) != 1:
+        raise ValueError("Нужен один читаемый QR-код. Обрежьте скриншот и попробуйте снова.")
+    # Keep only the detected modules, without screenshot pixels or metadata.
+    qr = ImageOps.expand(Image.fromarray(codes[0].to_image(scale=6)), border=24, fill=255)
+    check = zxingcpp.read_barcode(qr, formats=zxingcpp.BarcodeFormat.QRCode)
+    if not check or check.bytes != codes[0].bytes:
+        raise ValueError("QR-код плохо читается. Попробуйте более чёткое изображение.")
+    output = io.BytesIO()
+    qr.save(output, format="PNG")
+    return output.getvalue()
 
 
 def field(form, key, limit=1000, required=False):
@@ -43,7 +85,7 @@ def url(value):
 
 
 async def checked_form(request: Request):
-    form = await request.form(max_files=1, max_fields=32)
+    form = await request.form(max_files=1, max_fields=48)
     try:
         token = request.session.get("social_token")
         if not token or form.get("token") != token:
@@ -53,7 +95,7 @@ async def checked_form(request: Request):
         await form.close()
 
 
-def social_router(templates, current_user, compress):
+def social_router(templates, current_user, compress, send_pigeon, cipher):
     router = APIRouter()
 
     def render(request, mode, page, items=(), status=200, **extra):
@@ -62,7 +104,8 @@ def social_router(templates, current_user, compress):
             request=request, name="social.html", status_code=status,
             headers={"Cache-Control": "private, no-store"},
             context=dict(mode=mode, page=page, items=items, token=token,
-                         fields=FIELDS, tags=TAGS, states=STATES, **extra),
+                         fields=FIELDS, tags=TAGS, states=STATES, points=POINTS,
+                         options=pickup_options(page), **extra),
         )
 
     def photo(form, width):
@@ -122,6 +165,12 @@ def social_router(templates, current_user, compress):
                 contacts["show_donations"] = "show_donations" in form
                 selected = form.getlist("tags")
                 contacts["tags"] = [tag for tag in TAGS if tag in selected]
+                contacts["wishlist_intro"] = field(form, "wishlist_intro", 3000)
+                contacts["accept_gifts"] = "accept_gifts" in form
+                for key in POINTS:
+                    contacts[key] = field(form, key, 300)
+                if contacts["accept_gifts"] and not any(contacts[k] for k in POINTS):
+                    raise ValueError("Для анонимных подарков укажите хотя бы один пункт выдачи.")
                 page.contacts = contacts
                 page.card_public = "card_public" in form
                 page.list_public = "list_public" in form
@@ -174,7 +223,43 @@ def social_router(templates, current_user, compress):
     @router.get("/w/{nick}")
     def wishlist(nick: str, request: Request, db: Session = Depends(get_db)):
         page = public(db, nick, SocialPage.list_public)
-        return render(request, "list", page, wishes(db, page))
+        return render(request, "list", page, wishes(db, page),
+                      gift_sent=request.session.pop("gift_sent_to", None) == page.slug)
+
+    @router.post("/w/{nick}/gift")
+    def send_gift(nick: str, request: Request, form=Depends(checked_form), db: Session = Depends(get_db)):
+        page = public(db, nick, SocialPage.list_public)
+        try:
+            point = pickup_options(page).get(field(form, "point"))
+            if not point:
+                raise ValueError("Пункт выдачи изменился или приём подарков закрыт. Проверьте адрес.")
+            recent = db.scalar(select(func.count()).select_from(GiftPickup).join(FestivalNotification).where(
+                FestivalNotification.user_id == page.user_id,
+                FestivalNotification.created_at >= datetime.now(timezone.utc) - timedelta(hours=1),
+            ))
+            if recent >= 10:
+                raise ValueError("Слишком много отправлений за последний час. Попробуйте позже.")
+            qr = extract_pickup_qr(form.get("qr"))
+        except ValueError as exc:
+            return render(request, "list", page, wishes(db, page), gift_error=str(exc), status=400)
+        note = send_pigeon(db, recipient=db.get(User, page.user_id), sender_alias="Неизвестный даритель",
+                           message_body="Вам отправили подарок! Откройте «Голуби», чтобы увидеть пункт выдачи и QR-код.")
+        note.gift = GiftPickup(point=point, encrypted_qr=cipher.encrypt(qr))
+        db.commit()
+        request.session["gift_sent_to"] = page.slug
+        return RedirectResponse(f"/w/{page.slug}#anonymous-gift", 303)
+
+    @router.get("/pigeons/gifts/{notification_id}/qr")
+    def gift_qr(notification_id: int, request: Request, db: Session = Depends(get_db)):
+        user = current_user(request, db)
+        if not user:
+            raise HTTPException(404)
+        gift = db.scalar(select(GiftPickup).join(FestivalNotification).where(
+            GiftPickup.notification_id == notification_id, FestivalNotification.user_id == user.id))
+        if not gift:
+            raise HTTPException(404)
+        return Response(cipher.decrypt(gift.encrypted_qr), media_type="image/png",
+                        headers={"Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin"})
 
     @router.post("/w/{nick}/{item_id}/reserve")
     def reserve(nick: str, item_id: str, request: Request, form=Depends(checked_form),
