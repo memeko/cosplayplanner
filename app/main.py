@@ -16399,14 +16399,36 @@ def resolve_pigeon_project_attachment_card_for_user(
     ).scalar_one_or_none()
 
 
+from . import pigeon_files
+
+
+@app.get("/api/mobile/pigeon-file/{note_id}")
+def pigeon_file(note_id: int, request: Request, db: Session = Depends(get_db)):
+    user = current_user(request, db)
+    note = db.get(FestivalNotification, note_id) if user else None
+    if not note or user.id not in (note.user_id, note.from_user_id):
+        raise HTTPException(404)
+    ext = (parse_pigeon_message_payload(note.message) or {}).get("file_ext")
+    if ext not in pigeon_files.TYPES:
+        raise HTTPException(404)
+    path = pigeon_files.location(note, ext)
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type=pigeon_files.TYPES[ext], headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
 def encode_pigeon_message_meta(
     *,
+    file_ext: str | None = None,
     image_ref: str | None = None,
     project_card_id: int | None = None,
     project_label: str | None = None,
     forwarded_author_alias: str | None = None,
 ) -> str:
     payload: dict[str, Any] = {}
+    if file_ext in pigeon_files.TYPES:
+        payload["file"] = file_ext
     normalized_image = normalize_local_media_reference(image_ref)
     if normalized_image:
         payload["img"] = normalized_image
@@ -16457,7 +16479,9 @@ def decode_pigeon_message_meta(encoded_value: str | None) -> dict[str, Any]:
     if normalized_forwarded_author:
         normalized["fa"] = normalized_forwarded_author
 
-    if "img" not in normalized and "pcid" not in normalized and "fa" not in normalized:
+    if str(decoded.get("file")) in pigeon_files.TYPES:
+        normalized["file"] = decoded["file"]
+    if "file" not in normalized and "img" not in normalized and "pcid" not in normalized and "fa" not in normalized:
         return {}
 
     return normalized
@@ -16499,6 +16523,7 @@ def parse_pigeon_message_payload(message: str | None) -> dict[str, Any] | None:
     return {
         "sender_alias": sender_alias,
         "body": body_text.strip(),
+        "file_ext": meta.get("file"),
         "image_ref": image_ref,
         "project_card_id": int(project_card_id) if project_card_id else None,
         "project_url": project_url,
@@ -16648,6 +16673,7 @@ def send_pigeon_notification(
     recipient: User,
     message_body: str,
     reply_to_notification_id: int | None = None,
+    attachment_file: tuple[str, bytes] | None = None,
     attachment_image_ref: str | None = None,
     linked_project_card: CosplanCard | None = None,
     forwarded_project_card_id: int | None = None,
@@ -16657,6 +16683,7 @@ def send_pigeon_notification(
     sender_alias = preferred_user_alias(sender)
     normalized_body = str(message_body or "").strip()
     message_meta = encode_pigeon_message_meta(
+        file_ext=attachment_file[0] if attachment_file else None,
         image_ref=attachment_image_ref,
         project_card_id=(linked_project_card.id if linked_project_card else forwarded_project_card_id),
         project_label=(
@@ -16673,8 +16700,7 @@ def send_pigeon_notification(
         else:
             raw_payload = f"{raw_payload}{message_meta}"
     payload = encrypt_pigeon_message_payload(raw_payload)
-    db.add(
-        FestivalNotification(
+    notification = FestivalNotification(
             user_id=recipient.id,
             from_user_id=sender.id,
             source_card_id=None,
@@ -16682,7 +16708,12 @@ def send_pigeon_notification(
             message=payload,
             is_read=bool(recipient.id == sender.id),
         )
-    )
+    db.add(notification)
+    if attachment_file:
+        db.flush()
+        path = pigeon_files.location(notification, attachment_file[0])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(attachment_file[1])
     return True
 
 
@@ -16792,20 +16823,29 @@ def build_pigeon_dialogs_for_user(db: Session, user: User) -> list[dict[str, Any
             },
         )
 
+        ext = parsed.get("file_ext")
+        file_url = f"/api/mobile/pigeon-file/{note.id}" if ext else ""
+        extra = ""
+        if ext:
+            tag = pigeon_files.TYPES[ext].split("/")[0]
+            if tag == "image":
+                extra = f'<img src="{file_url}" loading="lazy" style="max-width:100%" alt="Фото">'
+            else:
+                extra = f'<{tag} controls preload="none" style="max-width:100%" src="{file_url}"></{tag}>'
         dialog["messages"].append(
             {
                 "id": note.id,
                 "direction": direction,
                 "sender_alias": sender_alias,
                 "reply_id": note.reply_to_notification_id,
-                "body": body_text,
+                "body": body_text, "file": file_url or image_ref, "mime": pigeon_files.TYPES.get(ext, "image/*"),
                 "body_html": render_pigeon_message_body_html(
                     body_text,
                     image_ref=image_ref,
                     project_url=project_url,
                     project_label=project_label,
                     forwarded_author_alias=forwarded_author_alias,
-                ),
+                ) + extra,
                 "image_ref": image_ref,
                 "project_url": project_url,
                 "project_label": project_label,
@@ -24042,6 +24082,7 @@ def mobile_pigeon_messages(db: Session, user: User) -> list[dict[str, Any]]:
                 "id": int(message.get("id") or 0), "chat_user_id": chat_user_id,
                 "chat_alias": chat_alias, "direction": str(message.get("direction") or "in"),
                 "body": body, "emoji_urls": emoji_urls, "avatar": dialog.get("chat_avatar_url"),
+                "file": message.get("file"), "mime": message.get("mime"),
                 "reply_id": message.get("reply_id"), "self_chat": chat_user_id == user.id,
                 "created_at": mobile_iso_datetime(message.get("created_at")),
                 "is_read": bool(message.get("is_read")),
@@ -24062,9 +24103,21 @@ async def mobile_send_pigeon_api(request: Request, db: Session = Depends(get_db)
     user = current_user(request, db)
     if not user:
         raise HTTPException(status_code=401, detail="Требуется авторизация.")
-    payload = await request.json()
+    attachment = None
+    if request.headers.get("content-type","").startswith("multipart/form-data"):
+        if request.headers.get("x-planner-client") != "android":
+            raise HTTPException(403)
+        async with request.form(max_files=1) as form:
+            payload = dict(form)
+            if not isinstance(form.get("file"), str) and form.get("file"):
+                attachment = await pigeon_files.read_attachment(form["file"], compress_image_to_webp)
+            payload["reply_id"] = parse_positive_int(str(form.get("reply_id", "")))
+    else:
+        payload = await request.json()
     alias = str((payload or {}).get("recipient_alias") or "").strip()
     body = str((payload or {}).get("message") or "").strip()
+    if attachment and not body:
+        body = {"webp":"Фото", "mp3":"Аудио", "m4a":"Голосовое сообщение"}.get(attachment[0], "Видео")
     if not alias or not body:
         return {"ok": False, "detail": "Укажите получателя и сообщение.", "message": None}
     if len(body) > 1500:
@@ -24082,7 +24135,7 @@ async def mobile_send_pigeon_api(request: Request, db: Session = Depends(get_db)
         ) or not is_pigeon_message(note.message):
             raise HTTPException(422, "Сообщение не найдено в этом диалоге")
     send_pigeon_notification(db, sender=user, recipient=recipient, message_body=body,
-                             reply_to_notification_id=reply_id)
+                             reply_to_notification_id=reply_id, attachment_file=attachment)
     db.commit()
     sent = next((item for item in reversed(mobile_pigeon_messages(db, user)) if item["chat_user_id"] == int(recipient.id) and item["direction"] == "out"), None)
     return {"ok": True, "detail": None, "message": sent}
