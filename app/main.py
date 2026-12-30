@@ -24752,13 +24752,26 @@ def build_admin_dashboard_stats(db: Session) -> dict[str, Any]:
             else:
                 parent[root_a] = root_b
 
-        for left_index in range(len(entries)):
-            for right_index in range(left_index + 1, len(entries)):
-                score = popularity_text_match_score(
-                    str(entries[left_index]["key"]),
-                    str(entries[right_index]["key"]),
-                )
-                if score >= 800:
+        # Keep exact matches across the entire catalogue, including spacing variants.
+        # Bound the expensive fuzzy pass independently of the number of cards.
+        compact_indexes: dict[str, int] = {}
+        compact_counts: dict[str, int] = defaultdict(int)
+        for index, entry in enumerate(entries):
+            compact = entry["key"].replace(" ", "")
+            union(compact_indexes.setdefault(compact, index), index)
+            compact_counts[compact] += entry["count"]
+
+        candidates = sorted(
+            compact_indexes,
+            key=lambda key: (-compact_counts[key], key),
+        )[:120]
+        for offset, left in enumerate(candidates):
+            left_index = compact_indexes[left]
+            for right in candidates[offset + 1:]:
+                right_index = compact_indexes[right]
+                if find_parent(left_index) == find_parent(right_index):
+                    continue
+                if popularity_text_match_score(entries[left_index]["key"], entries[right_index]["key"]) >= 800:
                     union(left_index, right_index)
 
         grouped_indexes: dict[int, list[int]] = defaultdict(list)
@@ -25381,6 +25394,14 @@ def load_admin_home_announcements(db: Session) -> list[HomeNews]:
         return list(db.execute(query).scalars().all())
 
 
+def cached_admin_dashboard_stats(db: Session) -> dict[str, Any]:
+    return cache_get_or_load(
+        "admin_dashboard_stats_v1",
+        lambda: build_admin_dashboard_stats(db),
+        ttl_seconds=60,
+    )
+
+
 @app.get("/admin/dashboard", response_class=HTMLResponse)
 def admin_dashboard(
     request: Request,
@@ -25397,11 +25418,7 @@ def admin_dashboard(
         add_flash(request, "Дашборд администратора доступен только модератору.", "error")
         return redirect("/profile")
 
-    dashboard = cache_get_or_load(
-        "admin_dashboard_stats_v1",
-        lambda: build_admin_dashboard_stats(db),
-        ttl_seconds=60,
-    )
+    dashboard = cached_admin_dashboard_stats(db)
     notifications_block = build_admin_notifications_page(
         db,
         page=notifications_page,
@@ -25952,7 +25969,7 @@ def admin_export_stats_csv(request: Request, db: Session = Depends(get_db)):
         add_flash(request, "Выгрузка статистики доступна только аккаунту @brfox_cosplay.", "error")
         return redirect("/profile")
 
-    dashboard = build_admin_dashboard_stats(db)
+    dashboard = cached_admin_dashboard_stats(db)
     output = io.StringIO()
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["section", "metric", "value", "hint", "extra"])
