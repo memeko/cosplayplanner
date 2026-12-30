@@ -16797,6 +16797,7 @@ def build_pigeon_dialogs_for_user(db: Session, user: User) -> list[dict[str, Any
                 "id": note.id,
                 "direction": direction,
                 "sender_alias": sender_alias,
+                "reply_id": note.reply_to_notification_id,
                 "body": body_text,
                 "body_html": render_pigeon_message_body_html(
                     body_text,
@@ -23769,8 +23770,13 @@ def mobile_logout_api(request: Request) -> dict[str, Any]:
     return {"ok": True}
 
 
+from .mobile_workspace import router as mobile_workspace_router, workspace_snapshot
+app.include_router(mobile_workspace_router)
+
+
 def mobile_shoot_revision(item: Photoset) -> str:
-    values = [item.tasks_json, item.extra_expenses_json, item.props_json]
+    values = [item.tasks_json, item.extra_expenses_json, item.props_json, item.references_json,
+              mobile_iso_datetime(item.updated_at), item.title, item.fandom, item.studio_name, item.studio_address]
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -23786,12 +23792,16 @@ def mobile_planner(request: Request, db: Session = Depends(get_db)):
             start=item.shooting_time_start, end=item.shooting_time_end, studio=item.studio_name,
             address=item.studio_address, props=item.props_json, tasks=item.tasks_json,
             refs=item.references_json, expenses=item.extra_expenses_json, costs=photoset_costs(item),
+            characters="\n".join(map(str, item.characters_json or [])), storyboard=item.storyboard_rows_json,
+            smoke=item.smoke_machine_required, **{k: getattr(item, k) for k in (
+                "hourly_price", "rental_hours", "travel_to_price", "travel_from_price", "smoke_machine_price",
+                "dressing_room_hours", "dressing_room_hourly_price")},
             revision=mobile_shoot_revision(item),
         ))
     rehearsals = [
         dict(id=e.id, title=card.character_name, date=e.entry_date, time=e.entry_time,
              place=card.performance_rehearsal_point, status=rehearsal_status_label(e.status),
-             active=e.status in REHEARSAL_ACTIVE_STATUS_SET)
+             active=e.status in REHEARSAL_ACTIVE_STATUS_SET, leader=e.source_type == REHEARSAL_SOURCE_LEADER)
         for e, card in db.execute(
             select(RehearsalEntry, CosplanCard).join(CosplanCard, RehearsalEntry.cosplan_card_id == CosplanCard.id)
             .where(RehearsalEntry.user_id == user.id).order_by(RehearsalEntry.entry_date, RehearsalEntry.entry_time)
@@ -23807,7 +23817,7 @@ def mobile_planner(request: Request, db: Session = Depends(get_db)):
     ]
     today = datetime.now(SITE_TIMEZONE).date()
     calls = [
-        dict(id=f.id, title=f.name, deadline=f.submission_deadline, city=f.city, apply=f.accepts_applications)
+        dict(id=f.id, title=f.name, deadline=f.submission_deadline, city=f.city, apply=f.accepts_applications, nominations=festival_nomination_items(f), note=f.shared_note)
         for f in db.scalars(select(Festival).where(
             Festival.user_id == user.id,
             or_(Festival.submission_deadline >= today,
@@ -23815,16 +23825,10 @@ def mobile_planner(request: Request, db: Session = Depends(get_db)):
                      or_(Festival.event_date.is_(None), Festival.event_date >= today))),
         ).order_by(Festival.submission_deadline))
     ]
-    totals = {}
-    for card in db.scalars(select(CosplanCard).where(
-        CosplanCard.user_id == user.id, CosplanCard.is_shared_copy.is_(False),
-        CosplanCard.is_completed.is_(False),
-    )):
-        estimate_card_total_and_currency(card, by_currency=totals)
-    units = [dict(unit=unit, amount=value, limit=get_user_option_value(db, user.id, "planner_limit_" + unit))
-             for unit, value in sorted(totals.items()) if value and re.fullmatch(r"[A-Z]{3}", unit)]
-    return dict(owner=user.id, units=units, shoots=shoots, months=build_budget_month_groups(user, db),
-                rehearsals=rehearsals, applications=applications, calls=calls)
+    from . import main
+    workspace = workspace_snapshot(main, db, user, today)
+    return dict(owner=user.id, shoots=shoots, months=build_budget_month_groups(user, db),
+                rehearsals=rehearsals, applications=applications, calls=calls, **workspace)
 
 
 @app.post("/api/mobile/planner/limit")
@@ -23836,6 +23840,15 @@ def mobile_budget_limit(payload: dict[str, Any], request: Request, db: Session =
     amount = str(payload.get("price", "")).replace(",", ".")
     if not re.fullmatch(r"[A-Z]{3}", unit) or (amount and not re.fullmatch(r"[0-9]{1,10}([.][0-9]{1,2})?", amount)):
         raise HTTPException(422, "Проверьте лимит и валюту")
+    if "start" in payload:
+        try:
+            start = date.fromisoformat(str(payload["start"]))
+            end = date.fromisoformat(str(payload["end"]))
+            if end < start:
+                raise ValueError()
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(422, "Проверьте даты лимита") from exc
+        set_user_option_value(db, user.id, "planner_period_" + unit, f"{start}/{end}")
     set_user_option_value(db, user.id, "planner_limit_" + unit, amount)
     db.commit()
     return {"ok": True}
@@ -23891,7 +23904,7 @@ def mobile_bootstrap_api(request: Request, since: str = "", db: Session = Depend
 
     cards_stmt = (
         select(CosplanCard)
-        .where(CosplanCard.user_id == user.id)
+        .where(CosplanCard.user_id == user.id, CosplanCard.is_shared_copy.is_(False))
         .order_by(CosplanCard.updated_at.desc(), CosplanCard.id.desc())
     )
     festivals_stmt = (
@@ -23901,7 +23914,8 @@ def mobile_bootstrap_api(request: Request, since: str = "", db: Session = Depend
     )
     progress_stmt = (
         select(InProgressCard)
-        .where(InProgressCard.user_id == user.id)
+        .join(CosplanCard, CosplanCard.id == InProgressCard.cosplan_card_id)
+        .where(InProgressCard.user_id == user.id, CosplanCard.user_id == user.id, CosplanCard.is_shared_copy.is_(False))
         .order_by(InProgressCard.updated_at.desc(), InProgressCard.id.desc())
     )
     today = date.today()
@@ -24027,7 +24041,8 @@ def mobile_pigeon_messages(db: Session, user: User) -> list[dict[str, Any]]:
             messages.append({
                 "id": int(message.get("id") or 0), "chat_user_id": chat_user_id,
                 "chat_alias": chat_alias, "direction": str(message.get("direction") or "in"),
-                "body": body, "emoji_urls": emoji_urls,
+                "body": body, "emoji_urls": emoji_urls, "avatar": dialog.get("chat_avatar_url"),
+                "reply_id": message.get("reply_id"), "self_chat": chat_user_id == user.id,
                 "created_at": mobile_iso_datetime(message.get("created_at")),
                 "is_read": bool(message.get("is_read")),
             })
@@ -24059,7 +24074,15 @@ async def mobile_send_pigeon_api(request: Request, db: Session = Depends(get_db)
     recipient = users_by_username.get(canonical.casefold())
     if not recipient:
         return {"ok": False, "detail": "Пользователь с таким ником не найден.", "message": None}
-    send_pigeon_notification(db, sender=user, recipient=recipient, message_body=body)
+    reply_id = payload.get("reply_id")
+    if reply_id is not None:
+        note = db.get(FestivalNotification, reply_id) if type(reply_id) is int else None
+        if not note or (note.user_id, note.from_user_id) not in (
+            (user.id, recipient.id), (recipient.id, user.id)
+        ) or not is_pigeon_message(note.message):
+            raise HTTPException(422, "Сообщение не найдено в этом диалоге")
+    send_pigeon_notification(db, sender=user, recipient=recipient, message_body=body,
+                             reply_to_notification_id=reply_id)
     db.commit()
     sent = next((item for item in reversed(mobile_pigeon_messages(db, user)) if item["chat_user_id"] == int(recipient.id) and item["direction"] == "out"), None)
     return {"ok": True, "detail": None, "message": sent}

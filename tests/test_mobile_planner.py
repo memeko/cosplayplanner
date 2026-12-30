@@ -78,6 +78,21 @@ class PlannerTest(unittest.TestCase):
         mobile_budget_limit({"unit": "USD", "price": ""}, self.req, self.db)
         self.assertEqual(self.read()["units"][1]["limit"], "")
 
+    def test_dates_and_privacy(self):
+        from app.main import mobile_bootstrap_api
+        card = self.db.get(CosplanCard, 1)
+        card.wig_price = 100
+        card.project_deadline = date.today() - timedelta(days=1)
+        self.db.add(CosplanCard(user_id=1, character_name="Чужая", is_shared_copy=True, wig_price=300))
+        self.db.commit()
+        self.assertEqual(self.read()["costs"], [])
+        self.assertEqual(len(mobile_bootstrap_api(self.req, db=self.db)["cards"]), 1)
+        card.project_deadline = date.today() + timedelta(days=8)
+        self.db.commit()
+        self.assertEqual(self.read()["costs"][0]["amount"], 100)
+        mobile_budget_limit(dict(unit="RUB", price="20", start="2027-01-01", end="2027-06-30"), self.req, self.db)
+        self.assertEqual(self.read()["periods"]["RUB"], "2027-01-01/2027-06-30")
+
     def test_access(self):
         self.req.session.clear()
         with self.assertRaises(HTTPException) as err:

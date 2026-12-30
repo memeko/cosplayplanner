@@ -95,6 +95,21 @@ async def checked_form(request: Request):
         await form.close()
 
 
+def photo(form, width, compress):
+    upload = form.get("photo")
+    if not getattr(upload, "filename", None):
+        return None
+    data = upload.file.read(10_000_001)
+    if len(data) > 10_000_000:
+        raise ValueError("Фото должно быть до 10 МБ.")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > 32_000_000:
+                raise ValueError("Уменьшите фото до 32 мегапикселей.")
+        return compress(data, max_width=width, max_output_bytes=350_000)[0]
+    except (Image.DecompressionBombError, OSError, ValueError) as exc:
+        raise ValueError("Не удалось обработать фото. Попробуйте JPEG или PNG до 32 Мп.") from exc
+
 def social_router(templates, current_user, compress, send_pigeon, cipher):
     router = APIRouter()
 
@@ -107,21 +122,6 @@ def social_router(templates, current_user, compress, send_pigeon, cipher):
                          fields=FIELDS, tags=TAGS, states=STATES, points=POINTS,
                          options=pickup_options(page), **extra),
         )
-
-    def photo(form, width):
-        upload = form.get("photo")
-        if not getattr(upload, "filename", None):
-            return None
-        data = upload.file.read(10_000_001)
-        if len(data) > 10_000_000:
-            raise ValueError("Фото должно быть до 10 МБ.")
-        try:
-            with Image.open(io.BytesIO(data)) as image:
-                if image.width * image.height > 32_000_000:
-                    raise ValueError("Уменьшите фото до 32 мегапикселей.")
-            return compress(data, max_width=width, max_output_bytes=350_000)[0]
-        except (Image.DecompressionBombError, OSError, ValueError) as exc:
-            raise ValueError("Не удалось обработать фото. Попробуйте JPEG или PNG до 32 Мп.") from exc
 
     def wishes(db, page):
         return db.scalars(select(Wish).where(Wish.user_id == page.user_id)
@@ -174,13 +174,13 @@ def social_router(templates, current_user, compress, send_pigeon, cipher):
                 page.contacts = contacts
                 page.card_public = "card_public" in form
                 page.list_public = "list_public" in form
-                cover = photo(form, 1400)
+                cover = photo(form, 1400, compress)
                 if cover or "remove" in form:
                     page.cover = cover
             elif not page:
                 raise ValueError("Сначала сохраните ник и адрес визитки.")
             elif action == "add":
-                picture = photo(form, 720)
+                picture = photo(form, 720, compress)
                 if not picture:
                     raise ValueError("Выберите фото подарка.")
                 price = field(form, "price", 9)
