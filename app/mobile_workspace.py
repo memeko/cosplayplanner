@@ -1,6 +1,10 @@
 """Account-scoped Android workspace. Uses the same records as the web views."""
 import re
 import secrets
+import hashlib
+import json
+from pathlib import Path
+from uuid import uuid4
 from datetime import date
 from urllib.parse import quote
 
@@ -59,7 +63,7 @@ def workspace_snapshot(m, db, user, today):
                       list_url=f"{m.SITE_URL.rstrip('/')}/w/{quote(page.slug)}")
     wishes = [dict(id=w.id, title=w.title, category=w.category, price=w.price, link=w.link, state=STATES.get(w.state))
               for w in db.scalars(select(Wish).where(Wish.user_id == user.id).order_by(Wish.category, Wish.title))]
-    drafts = [dict(id=p.id, title=p.title, body=p.description, date=p.publish_date, media=len(p.telegram_photos_json or []))
+    drafts = [draft_snapshot(p)
               for p in db.scalars(select(ContentPlanPost).where(ContentPlanPost.user_id == user.id,
                   ContentPlanPost.status == "draft").order_by(ContentPlanPost.id.desc()))]
     return dict(
@@ -75,6 +79,82 @@ def workspace_snapshot(m, db, user, today):
         limits={u: m.get_user_option_value(db, user.id, "planner_limit_" + u)
                 for u in set(totals) | {"RUB", "USD", "EUR"}},
     )
+
+
+def draft_revision(post):
+    data = [post.title, post.description, post.telegram_body_html, post.rubric,
+            str(post.publish_date), post.publish_time, post.telegram_photos_json,
+            post.status, str(post.updated_at), post.shared_pair_id,
+            str(post.telegram_published_at), str(post.vk_published_at),
+            str(post.pinterest_published_at), str(post.threads_published_at), str(post.rednote_published_at)]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def draft_snapshot(post):
+    published = any((post.telegram_published_at, post.vk_published_at, post.pinterest_published_at,
+                     post.threads_published_at, post.rednote_published_at))
+    return dict(id=post.id, title=post.title, body=post.description,
+                edit_body=post.telegram_body_html if post.telegram_body_html is not None else (post.description or ""),
+                date=post.publish_date, publish_date=post.publish_date, publish_time=post.publish_time,
+                rubric=post.rubric, media=len(post.telegram_photos_json or []),
+                revision=draft_revision(post), editable=not (post.shared_pair_id or published))
+
+
+async def draft_update(m, db, user, form, action, key):
+    if not m.user_has_content_plan_access(db, user):
+        raise HTTPException(403, "Нет доступа к контент-плану")
+    post = db.scalar(select(ContentPlanPost).where(ContentPlanPost.id == key,
+                    ContentPlanPost.user_id == user.id, ContentPlanPost.status == "draft").with_for_update())
+    if post is None:
+        raise HTTPException(404, "Черновик не найден")
+    if not draft_snapshot(post)["editable"]:
+        raise HTTPException(409, "Совместный или опубликованный пост изменяйте на сайте")
+    if form.get("revision") != draft_revision(post):
+        raise HTTPException(409, "Черновик изменился. Обновите контент-план")
+    if action == "draft-delete":
+        db.delete(post)
+        return
+    title = field(form, "title", 255, True)
+    rubric = field(form, "rubric", 120) or "Неизвестно"
+    raw_date = field(form, "publish_date", 10)
+    day = date.fromisoformat(raw_date) if raw_date else None
+    raw_time = field(form, "publish_time", 8)
+    time = m.parse_time_hhmm(raw_time) if raw_time else None
+    if raw_time and (not time or not day):
+        raise ValueError("Укажите дату и время в формате ЧЧ:ММ")
+    body = field(form, "body", 50000)
+    refs = list(post.telegram_photos_json or [])
+    uploads = [u for u in form.getlist("media_files") if getattr(u, "filename", "")]
+    if len(refs) + len(uploads) > 10:
+        raise ValueError("В черновике может быть не более 10 медиафайлов")
+    # Validate every attachment before storing; keep all existing media.
+    pending = []
+    for upload in uploads:
+        suffix = Path(upload.filename).suffix.lower()
+        content_type = str(upload.content_type or "").lower()
+        if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".mov", ".webm"} or not content_type.startswith(("image/", "video/")):
+            raise ValueError("Неподдерживаемый формат медиа")
+        payload = await upload.read(50 * 1024 * 1024 + 1)
+        if not payload or len(payload) > 50 * 1024 * 1024:
+            raise ValueError("Файл пустой или больше 50 МБ")
+        pending.append((suffix, payload))
+    # Avoid re-sanitizing an untouched rich-text body or replacing its preview.
+    original = post.telegram_body_html if post.telegram_body_html is not None else (post.description or "")
+    if body != original.strip():
+        post.telegram_body_html = m.bleach.clean(body, tags=["b","strong","i","em","u","s","a","br","p","ul","ol","li"], attributes={"a":["href"]})
+        post.description = re.sub(r"<[^>]+>", " ", body)[:1000]
+    if pending:
+        directory = Path("app/static/uploads/content-lab")
+        directory.mkdir(parents=True, exist_ok=True)
+        for suffix, payload in pending:
+            name = uuid4().hex + suffix
+            (directory / name).write_bytes(payload)
+            refs.append(f"/static/uploads/content-lab/{name}")
+        post.telegram_photos_json = refs
+    post.title, post.rubric = title, rubric
+    post.publish_date, post.publish_time = day, time
+    post.rubric_tag = m.get_content_rubric_tags(db, user.id).get(rubric)
+    m.remember_options(db, user.id, "content_rubric", [rubric])
 
 
 def social_update(m, db, user, data, action):
@@ -219,6 +299,8 @@ async def mobile_action(action: str, request: Request, db: Session = Depends(get
             key = int(form.get("id") or 0) if action not in {"wish", "wish-delete", "free", "given"} else 0
             if action in ("social", "wish", "wish-delete", "given", "free"):
                 social_update(m, db, user, form, action)
+            elif action in ("draft-edit", "draft-delete"):
+                await draft_update(m, db, user, form, action, key)
             elif action in ("shoot", "prop", "estimate", "ref", "frame", "remove-row"):
                 shoot_update(m, db, user, form, action, key)
             elif action in ("pause", "resume", "rehearse"):
