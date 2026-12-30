@@ -23,7 +23,7 @@ def workspace_snapshot(m, db, user, today):
     columns, hidden_people = m.build_coproplayer_columns(db, user, cards)
     partners = [
         dict(label=c["label"], cards=[
-            dict(id=i.id, title=i.character_name, fandom=i.fandom, shared=i.is_shared_copy, completed=i.is_completed)
+            dict(id=i.id, title=i.character_name, fandom=i.fandom, shared=i.is_shared_copy, project=i.plan_type == "project", completed=i.is_completed)
             for i in c["cards"] if str(i.id) not in hidden
         ]) for k, c in columns.items() if k not in hidden_people
     ]
@@ -63,7 +63,8 @@ def workspace_snapshot(m, db, user, today):
               for p in db.scalars(select(ContentPlanPost).where(ContentPlanPost.user_id == user.id,
                   ContentPlanPost.status == "draft").order_by(ContentPlanPost.id.desc()))]
     return dict(
-        profile=dict(nick=user.cosplay_nick, login=user.username, city=user.home_city, avatar=m.user_avatar_url(user),
+        gallery=m.get_user_profile_photo_urls(db, user.id),
+        profile=dict(access=m.user_has_content_plan_access(db, user), nick=user.cosplay_nick, login=user.username, city=user.home_city, avatar=m.user_avatar_url(user),
                      birthday=user.birth_date, about=m.get_user_option_value(db, user.id, m.PROFILE_ABOUT_MARKDOWN_GROUP),
                      telegram=bool(user.telegram_chat_id), vk=bool(user.vk_bot_user_id),
                      code=bool(user.telegram_secret_code_hash), vk_bot=m.VK_BOT_COMMUNITY_DOMAIN),
@@ -257,6 +258,16 @@ async def mobile_action(action: str, request: Request, db: Session = Depends(get
                 user.home_city = m.normalize_city_label(field(form, "city", 255)) or None
                 user.birth_date = date.fromisoformat(form["birthday"]) if form.get("birthday") else None
                 m.set_user_option_value(db, user.id, m.PROFILE_ABOUT_MARKDOWN_GROUP, field(form, "about", 8000))
+            elif action in ("gallery", "remove-photo"):
+                photos = m.get_user_profile_photo_urls(db, user.id)
+                if action == "gallery":
+                    if len(photos) >= 10 or not form.get("image"):
+                        raise ValueError("Выберите фото. В галерее может быть до 10 снимков")
+                    uploaded = await m.media_upload_profile_image(request, form["image"], db)
+                    photos.append(uploaded["path"])
+                else:
+                    photos = [p for p in photos if p != field(form, "path", 3000, True)]
+                m.replace_user_option_values(db, user.id, m.PROFILE_PHOTO_URL_GROUP, photos)
             elif action == "code":
                 m.set_user_bot_secret_code(user, field(form, "code", 128, True), db)
             elif action == "unlink-vk":
